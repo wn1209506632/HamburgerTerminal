@@ -1,0 +1,193 @@
+package com.tencent.weishi.file
+
+import com.tencent.weishi.util.AppLog
+
+/**
+ * 原生文件扫描器 - JNI 接口
+ * MT 管理器同款实现：
+ * - 优先 C++ 原生扫描（最快）
+ * - 自动尝试 ROOT（使用 ls -la 一次性输出，比循环 stat 快 3-5 倍）
+ * - 不再判断是否需要 ROOT，直接并行尝试两种方式
+ * - 支持多种 ROOT 管理器：KernelSU, Magisk, APatch 等
+ */
+object NativeFileScanner {
+    
+    private const val TAG = "NativeFileScanner"
+    private var isLibraryLoaded = false
+    
+    init {
+        try {
+            System.loadLibrary("hamburger_native")
+            isLibraryLoaded = true
+            AppLog.d(TAG, "Native library loaded")
+            
+            // 自动探测并测试 su
+            initializeSu()
+        } catch (e: UnsatisfiedLinkError) {
+            AppLog.e(TAG, "Failed to load native library", e)
+            isLibraryLoaded = false
+        }
+    }
+    
+    /**
+     * 初始化 su 路径探测
+     */
+    private fun initializeSu() {
+        if (!isLibraryLoaded) return
+        try {
+            com.tencent.weishi.root.SuResolver.ensureInitialized()
+            val suAvailable = testSuAvailable()
+            val suPath = getCurrentSuPath()
+            if (suAvailable) {
+                AppLog.i(TAG, "ROOT available, exec su: $suPath display=${com.tencent.weishi.root.SuResolver.displaySuPath()}")
+            } else {
+                AppLog.w(TAG, "ROOT not available or su test failed")
+            }
+        } catch (e: Exception) {
+            AppLog.e(TAG, "Failed to initialize su", e)
+        }
+    }
+    
+    /**
+     * 检查原生库是否可用
+     */
+    fun isAvailable(): Boolean = isLibraryLoaded
+    
+    /**
+     * 扫描目录（原生实现）
+     * 内部会自动尝试普通权限和 ROOT，不需要外部判断
+     * @param path 目录路径
+     * @return 文件条目数组，失败返回 null
+     */
+    fun scanDirectory(path: String): Array<NativeFileEntry>? {
+        if (!isLibraryLoaded) {
+            AppLog.w(TAG, "Native library not loaded")
+            return null
+        }
+        
+        return try {
+            scanDirectoryNative(path)
+        } catch (e: Exception) {
+            AppLog.e(TAG, "Scan failed: $path", e)
+            null
+        }
+    }
+    
+    /**
+     * 扫描目录（带过滤和排序）- 顶级优化版
+     * C++ 层直接完成过滤和排序，减少 Java 层开销
+     * @param path 目录路径
+     * @param showHidden 是否显示隐藏文件
+     * @param nameFilter 名称过滤（空字符串表示不过滤）
+     * @param sortMode 排序模式：0=名称, 1=大小, 2=时间
+     * @param sortAscending 是否升序
+     * @return 已过滤和排序的文件条目数组
+     */
+    fun scanDirectoryFiltered(
+        path: String,
+        showHidden: Boolean,
+        nameFilter: String,
+        sortMode: Int,
+        sortAscending: Boolean
+    ): Array<NativeFileEntry>? {
+        if (!isLibraryLoaded) {
+            AppLog.w(TAG, "Native library not loaded")
+            return null
+        }
+        
+        return try {
+            scanDirectoryFilteredNative(path, showHidden, nameFilter, sortMode, sortAscending)
+        } catch (e: Exception) {
+            AppLog.e(TAG, "Filtered scan failed: $path", e)
+            null
+        }
+    }
+    
+    /**
+     * 检查目录是否可访问（原生实现）
+     * 内部会自动尝试普通权限和 ROOT，不需要外部判断
+     */
+    fun canAccessDirectory(path: String): Boolean {
+        if (!isLibraryLoaded) return false
+        
+        return try {
+            canAccessDirectoryNative(path)
+        } catch (e: Exception) {
+            AppLog.e(TAG, "Access check failed: $path", e)
+            false
+        }
+    }
+    
+    /**
+     * 获取文件数量（原生实现，只计数）
+     * 内部会自动尝试普通权限和 ROOT，不需要外部判断
+     */
+    fun getFileCount(path: String): Int {
+        if (!isLibraryLoaded) return 0
+        
+        return try {
+            getFileCountNative(path)
+        } catch (e: Exception) {
+            AppLog.e(TAG, "Count failed: $path", e)
+            0
+        }
+    }
+    
+    /**
+     * 设置自定义 su 路径
+     * @param suPath su 可执行文件的完整路径，null 表示自动探测
+     */
+    fun setCustomSuPath(suPath: String?) {
+        if (!isLibraryLoaded) return
+        
+        try {
+            setCustomSuPathNative(suPath)
+            AppLog.d(TAG, "Custom su path set: $suPath")
+        } catch (e: Exception) {
+            AppLog.e(TAG, "Failed to set custom su path", e)
+        }
+    }
+    
+    /**
+     * 获取当前使用的 su 路径
+     */
+    fun getCurrentSuPath(): String? {
+        if (!isLibraryLoaded) return null
+        
+        return try {
+            getCurrentSuPathNative()
+        } catch (e: Exception) {
+            AppLog.e(TAG, "Failed to get current su path", e)
+            null
+        }
+    }
+    
+    /**
+     * 测试 su 是否可用
+     */
+    fun testSuAvailable(): Boolean {
+        if (!isLibraryLoaded) return false
+        
+        return try {
+            testSuAvailableNative()
+        } catch (e: Exception) {
+            AppLog.e(TAG, "Failed to test su availability", e)
+            false
+        }
+    }
+    
+    // JNI 原生方法声明
+    private external fun scanDirectoryNative(path: String): Array<NativeFileEntry>?
+    private external fun scanDirectoryFilteredNative(
+        path: String,
+        showHidden: Boolean,
+        nameFilter: String,
+        sortMode: Int,
+        sortAscending: Boolean
+    ): Array<NativeFileEntry>?
+    private external fun canAccessDirectoryNative(path: String): Boolean
+    private external fun getFileCountNative(path: String): Int
+    private external fun setCustomSuPathNative(suPath: String?)
+    private external fun getCurrentSuPathNative(): String?
+    private external fun testSuAvailableNative(): Boolean
+}

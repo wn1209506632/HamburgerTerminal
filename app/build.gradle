@@ -1,0 +1,154 @@
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
+}
+
+android {
+    namespace 'com.tencent.weishi'
+    compileSdk 36
+    ndkVersion "29.0.14206865"  // 使用最新的 NDK r29
+    ndkPath "C:\\Users\\Administrator\\Android\\Sdk\\ndk\\android-ndk-r29"  // 指定 NDK 路径
+
+    defaultConfig {
+        applicationId "com.tencent.weishi"
+        minSdk 26
+        targetSdk 36
+        versionCode 6
+        versionName "2.4"
+
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        // 真机几乎均为 arm64；仅打包该 ABI 可明显减小 APK（x86 模拟器需 -PallEmbeddedAbis）
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+        
+        // CMake 配置
+        externalNativeBuild {
+            cmake {
+                cppFlags '-std=c++17'
+                arguments '-DANDROID_STL=c++_shared'
+            }
+        }
+    }
+
+    signingConfigs {
+        release {
+            storeFile file('release.keystore')
+            storePassword 'hamburger123'
+            keyAlias 'hamburger'
+            keyPassword 'hamburger123'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig signingConfigs.release
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+    kotlinOptions {
+        jvmTarget = '11'
+    }
+    buildFeatures {
+        compose true
+        buildConfig true
+    }
+    
+    // 配置 CMake（C++ 原生库）
+    externalNativeBuild {
+        cmake {
+            path file('src/main/cpp/CMakeLists.txt')
+            version '3.22.1'
+        }
+    }
+}
+
+dependencies {
+    implementation libs.androidx.core.ktx
+    implementation libs.androidx.lifecycle.runtime.ktx
+    implementation libs.androidx.lifecycle.viewmodel.compose
+    implementation libs.androidx.activity.compose
+    implementation libs.androidx.navigation.compose
+    implementation platform(libs.androidx.compose.bom)
+    implementation libs.androidx.compose.ui
+    implementation libs.androidx.compose.ui.graphics
+    implementation libs.androidx.compose.ui.tooling.preview
+    implementation libs.androidx.compose.material3
+    // Version aligned via Compose BOM
+    implementation("androidx.compose.material:material-icons-core")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    testImplementation libs.junit
+    androidTestImplementation libs.androidx.junit
+    androidTestImplementation libs.androidx.espresso.core
+    androidTestImplementation platform(libs.androidx.compose.bom)
+    androidTestImplementation libs.androidx.compose.ui.test.junit4
+    debugImplementation libs.androidx.compose.ui.tooling
+    debugImplementation libs.androidx.compose.ui.test.manifest
+}
+
+// 内置「类 Termux」最小运行时：assets/embedded_termux → 安装后解压到 files/termux/
+// bash: Zackptg5/Cross-Compiled-Binaries-Android（GPL）
+// usr/bin/busybox：Magisk busybox-ndk（GPL v2），须以 busybox 文件名调用多 applet（不可误命名为 toybox）
+// 变更资源时须同步 EmbeddedTermuxEnv.BUNDLE_VERSION 与下方 embeddedAssetVersion
+def embeddedAssetVersion = '4'
+def bashRemoteBase = 'https://raw.githubusercontent.com/Zackptg5/Cross-Compiled-Binaries-Android/master/bash/'
+def busyboxRemoteBase = 'https://raw.githubusercontent.com/Magisk-Modules-Repo/busybox-ndk/master/'
+// 默认仅 arm64，避免 APK 内重复四套 bash/busybox；全 ABI：./gradlew -PallEmbeddedAbis assembleRelease
+def embeddedTargetsAll = [
+    [abi: 'arm64-v8a', bashRemote: 'bash-arm64', bbRemote: 'busybox-arm64-selinux'],
+    [abi: 'armeabi-v7a', bashRemote: 'bash-arm', bbRemote: 'busybox-arm-selinux'],
+    [abi: 'x86_64', bashRemote: 'bash-x64', bbRemote: 'busybox-x86_64-selinux'],
+    [abi: 'x86', bashRemote: 'bash-x86', bbRemote: 'busybox-x86-selinux'],
+]
+def embeddedTargets = project.hasProperty('allEmbeddedAbis') ? embeddedTargetsAll : [embeddedTargetsAll[0]]
+
+tasks.register('downloadEmbeddedTermuxAssets') {
+    group = 'build setup'
+    description = 'Downloads bash + busybox-ndk into assets/embedded_termux. Use -PskipEmbeddedTermux to skip.'
+    def outRoot = file("${projectDir}/src/main/assets/embedded_termux")
+    outputs.files(
+        embeddedTargets.collect { file("${outRoot}/${it.abi}/usr/bin/bash") } +
+            embeddedTargets.collect { file("${outRoot}/${it.abi}/usr/bin/busybox") } +
+            [file("${outRoot}/VERSION")]
+    )
+    doLast {
+        def ver = file("${outRoot}/VERSION")
+        ver.parentFile.mkdirs()
+        ver.text = embeddedAssetVersion + '\n'
+        embeddedTargets.each { t ->
+            def bashOut = file("${outRoot}/${t.abi}/usr/bin/bash")
+            def bbOut = file("${outRoot}/${t.abi}/usr/bin/busybox")
+            bashOut.parentFile.mkdirs()
+            java.net.URI.create(bashRemoteBase + t.bashRemote).toURL().openStream().withCloseable { ins ->
+                bashOut.withOutputStream { outs -> outs << ins }
+            }
+            java.net.URI.create(busyboxRemoteBase + t.bbRemote).toURL().openStream().withCloseable { ins ->
+                bbOut.withOutputStream { outs -> outs << ins }
+            }
+            if (bashOut.length() < 4096L) {
+                throw new GradleException("downloadEmbeddedTermuxAssets: bash too small for ${t.abi}")
+            }
+            if (bbOut.length() < 4096L) {
+                throw new GradleException("downloadEmbeddedTermuxAssets: busybox too small for ${t.abi}")
+            }
+        }
+    }
+}
+
+afterEvaluate {
+    if (!project.hasProperty('skipEmbeddedTermux')) {
+        tasks.named('preBuild').configure { dependsOn('downloadEmbeddedTermuxAssets') }
+    }
+}
+tasks.configureEach { task ->
+    if (task.name.contains("downloadEmbeddedTermuxAssets")) {
+        task.enabled = false
+    }
+}

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- 外置存储与根路径，供「打开方式」通过 FileProvider 分享读权限 -->
+    <external-path name="external" path="." />
+    <root-path name="root" path="." />
+    <!-- 缓存目录，用于共享文件给外部应用 -->
+    <cache-path name="cache" path="." />
+    <cache-path name="shared_files" path="shared_files/" />
+</paths>

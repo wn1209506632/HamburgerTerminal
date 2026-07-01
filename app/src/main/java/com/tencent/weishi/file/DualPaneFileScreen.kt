@@ -1,0 +1,776 @@
+package com.tencent.weishi.file
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Environment
+import android.widget.Toast
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.tencent.weishi.R
+import com.tencent.weishi.prefs.AppSettings
+import com.tencent.weishi.root.RootShell
+import com.tencent.weishi.terminal.TerminalPreferences
+import com.tencent.weishi.ui.theme.MtDivider
+import com.tencent.weishi.ui.theme.MtFolderAccent
+import com.tencent.weishi.ui.theme.MtLightBackground
+import com.tencent.weishi.ui.theme.MtLightDivider
+import com.tencent.weishi.ui.theme.MtLightOnSurface
+import com.tencent.weishi.ui.theme.MtLightSecondary
+import com.tencent.weishi.ui.theme.MtLightSurface
+import com.tencent.weishi.ui.theme.MtLightTopBar
+import com.tencent.weishi.ui.theme.MtPaneBackground
+import com.tencent.weishi.ui.theme.MtSelectedOverlay
+import com.tencent.weishi.ui.theme.MtTextPrimary
+import com.tencent.weishi.ui.theme.MtTextSecondary
+import com.tencent.weishi.ui.theme.MtTopBar
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@Composable
+fun DualPaneFileScreen(
+    vm: DualPaneViewModel,
+    settings: AppSettings,
+    terminalPrefs: TerminalPreferences,
+    darkTheme: Boolean,
+    onDarkThemeChange: (Boolean) -> Unit,
+    onOpenTerminal: (cwd: String, scriptPath: String?, runAsRoot: Boolean, extensionEnv: Boolean) -> Unit,
+    onRequestStorageAccess: () -> Unit = {},
+    onExitApp: () -> Unit = {},
+    onOpenApkExtract: () -> Unit = {}
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+
+    val barBg = if (darkTheme) MtTopBar else MtLightTopBar
+    val bottomBarBg = if (darkTheme) MtTopBar else MtLightSurface
+    val bottomIconTint = if (darkTheme) MtTextPrimary else MtLightOnSurface
+    val paneBg = if (darkTheme) MtPaneBackground else MtLightBackground
+    val onBar = if (darkTheme) MtTextPrimary else MtLightOnSurface
+    val subBar = if (darkTheme) MtTextSecondary else MtLightSecondary
+    val paneDivider = if (darkTheme) MtDivider else MtLightDivider
+
+    var dialogPickCreate by remember { mutableStateOf<Int?>(null) }
+    var dialogCreateName by remember { mutableStateOf<Pair<Int, CreateKind>?>(null) }
+    var dialogRename by remember { mutableStateOf<File?>(null) }
+    var dialogProps by remember { mutableStateOf<File?>(null) }
+    var dialogSearch by remember { mutableStateOf(false) }
+    var dialogSort by remember { mutableStateOf(false) }
+    var dialogBookmarks by remember { mutableStateOf(false) }
+    var dialogSettings by remember { mutableStateOf(false) }
+    var overflowOpen by remember { mutableStateOf(false) }
+    var bottomSheetOpen by remember { mutableStateOf(false) }
+    var inlineEditorFile by remember { mutableStateOf<File?>(null) }
+    var compressDialogFiles by remember { mutableStateOf<List<File>?>(null) }
+    var extractDialogFile by remember { mutableStateOf<File?>(null) }
+    var dialogEditPath by remember { mutableStateOf(false) }
+    var scriptRunDialogFile by remember { mutableStateOf<File?>(null) }
+
+    fun openFileEntry(f: File) {
+        when {
+            EditableTextFiles.isProbablyEditable(f) -> inlineEditorFile = f
+            else -> handleOpenFile(context, f)
+        }
+    }
+
+    var searchField by remember { mutableStateOf(settings.nameFilter) }
+
+    var tick by remember { mutableStateOf(0) }
+    var propsRefreshTick by remember { mutableStateOf(0) }
+
+    var leftFiles by remember { mutableStateOf<List<ListedItem>>(emptyList()) }
+    var rightFiles by remember { mutableStateOf<List<ListedItem>>(emptyList()) }
+    var leftLoading by remember { mutableStateOf(false) }
+    var rightLoading by remember { mutableStateOf(false) }
+    
+    // 文件夹缓存：路径 -> (文件列表, 缓存时间戳)
+    val fileCache = remember { mutableMapOf<String, Pair<List<ListedItem>, Long>>() }
+
+    fun refresh() {
+        FileLister.clearCacheForDir(vm.leftDir)
+        FileLister.clearCacheForDir(vm.rightDir)
+        fileCache.clear()
+        tick++
+        propsRefreshTick++
+    }
+    val CACHE_DURATION_MS = 10000L // 10秒缓存有效期（增加缓存时间）
+    val MAX_CACHE_SIZE = 30 // 最多缓存30个目录（增加缓存容量）
+    
+    // 清理过期缓存
+    fun cleanCache() {
+        val now = System.currentTimeMillis()
+        val iterator = fileCache.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            if (now - entry.value.second > CACHE_DURATION_MS) {
+                iterator.remove()
+            }
+        }
+        // 如果缓存过多，删除最旧的
+        if (fileCache.size > MAX_CACHE_SIZE) {
+            val sorted = fileCache.entries.sortedBy { it.value.second }
+            val toRemove = sorted.take(fileCache.size - MAX_CACHE_SIZE)
+            toRemove.forEach { fileCache.remove(it.key) }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        vm.refreshRootsIfNeeded()
+        vm.applySavedHomeOnLaunch(settings)
+    }
+
+    LaunchedEffect(vm.leftDir.absolutePath) {
+        settings.noteRecentOpened(vm.leftDir.absolutePath)
+    }
+    LaunchedEffect(vm.rightDir.absolutePath) {
+        settings.noteRecentOpened(vm.rightDir.absolutePath)
+    }
+
+    // 左栏文件加载 - 优化版
+    LaunchedEffect(
+        vm.leftDir.absolutePath,
+        tick,
+        vm.refreshTrigger,  // 监听 ViewModel 的刷新触发器
+        settings.showHidden,
+        settings.sortMode,
+        settings.sortAscending,
+        settings.nameFilter
+    ) {
+        cleanCache() // 清理过期缓存
+        
+        val cacheKey = "${vm.leftDir.absolutePath}|${settings.showHidden}|${settings.sortMode}|${settings.sortAscending}|${settings.nameFilter}"
+        
+        // tick 变化时强制清除当前目录缓存
+        if (tick > 0) {
+            fileCache.remove(cacheKey)
+        }
+        
+        val cached = fileCache[cacheKey]
+        val now = System.currentTimeMillis()
+        
+        // 检查缓存是否有效
+        if (cached != null && (now - cached.second) < CACHE_DURATION_MS) {
+            leftFiles = cached.first
+            leftLoading = false
+        } else {
+            // 立即显示加载状态，不阻塞UI
+            leftLoading = true
+            
+            // 异步加载
+            withContext(Dispatchers.IO) {
+                try {
+                    val files = FileLister.listSorted(vm.leftDir, settings)
+                    withContext(Dispatchers.Main) {
+                        leftFiles = files
+                        leftLoading = false
+                        fileCache[cacheKey] = Pair(files, System.currentTimeMillis())
+                    }
+                } catch (e: Exception) {
+                    withContext(Dispatchers.Main) {
+                        leftFiles = emptyList()
+                        leftLoading = false
+                    }
+                }
+            }
+        }
+    }
+
+    // 右栏文件加载 - 优化版
+    LaunchedEffect(
+        vm.rightDir.absolutePath,
+        tick,
+        vm.refreshTrigger,  // 监听 ViewModel 的刷新触发器
+        settings.showHidden,
+        settings.sortMode,
+        settings.sortAscending,
+        settings.nameFilter
+    ) {
+        cleanCache() // 清理过期缓存
+        
+        val cacheKey = "${vm.rightDir.absolutePath}|${settings.showHidden}|${settings.sortMode}|${settings.sortAscending}|${settings.nameFilter}"
+        
+        // tick 变化时强制清除当前目录缓存
+        if (tick > 0) {
+            fileCache.remove(cacheKey)
+        }
+        
+        val cached = fileCache[cacheKey]
+        val now = System.currentTimeMillis()
+        
+        // 检查缓存是否有效
+        if (cached != null && (now - cached.second) < CACHE_DURATION_MS) {
+            rightFiles = cached.first
+            rightLoading = false
+        } else {
+            // 立即显示加载状态，不阻塞UI
+            rightLoading = true
+            
+            // 异步加载
+            withContext(Dispatchers.IO) {
+                try {
+                    val files = FileLister.listSorted(vm.rightDir, settings)
+                    withContext(Dispatchers.Main) {
+                        rightFiles = files
+                        rightLoading = false
+                        fileCache[cacheKey] = Pair(files, System.currentTimeMillis())
+                    }
+                } catch (e: Exception) {
+                    withContext(Dispatchers.Main) {
+                        rightFiles = emptyList()
+                        rightLoading = false
+                    }
+                }
+            }
+        }
+    }
+
+    val activeList = if (vm.activePane == 0) leftFiles else rightFiles
+    val folderCount = activeList.count { it.isDirectory }
+    val fileCount = activeList.count { !it.isDirectory }
+    var storageStr by remember { mutableStateOf("") }
+    LaunchedEffect(tick) {
+        storageStr = withContext(Dispatchers.IO) { StorageStats.formatUsedTotal() }
+    }
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            ModalDrawerSheet {
+            MtSideDrawerContent(
+                modifier = Modifier.fillMaxHeight(),
+                settings = settings,
+                darkTheme = darkTheme,
+                onDarkThemeChange = onDarkThemeChange,
+                onNavigateInternal = {
+                    scope.launch {
+                        drawerState.close()
+                        val target = firstOpenableInternalDir()
+                        if (target != null) {
+                            vm.jumpTo(vm.activePane, target)
+                            refresh()
+                        } else {
+                            Toast.makeText(
+                                context,
+                                R.string.drawer_internal_unavailable,
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                },
+                onNavigateRoot = {
+                    scope.launch {
+                        drawerState.close()
+                        val root = File("/")
+                        // FileLister.canOpenDir 内部会自动尝试 ROOT，不需要额外判断
+                        if (FileLister.canOpenDir(root)) {
+                            vm.jumpTo(vm.activePane, root)
+                            refresh()
+                        } else {
+                            Toast.makeText(
+                                context,
+                                "无法访问根目录",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                },
+                onSetHome = {
+                    scope.launch {
+                        drawerState.close()
+                        val p = vm.currentDir(vm.activePane).absolutePath
+                        if (vm.activePane == 0) settings.homeLeftPath = p else settings.homeRightPath = p
+                        Toast.makeText(context, R.string.home_set, Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onApkExtract = {
+                    scope.launch { drawerState.close() }
+                    onOpenApkExtract()
+                },
+                onTerminal = {
+                    scope.launch { drawerState.close() }
+                    onOpenTerminal(vm.currentDir(vm.activePane).absolutePath, null, true, false)
+                },
+                onStoragePermission = {
+                    scope.launch { drawerState.close() }
+                    onRequestStorageAccess()
+                },
+                onSettings = {
+                    scope.launch { drawerState.close() }
+                    dialogSettings = true
+                },
+                onExitApp = {
+                    scope.launch { drawerState.close() }
+                    onExitApp()
+                },
+                onNavigateToDfm = {
+                    scope.launch {
+                        drawerState.close()
+                        val dfmPath = File("/data/data/com.tencent.tmgp.dfm/files/ano_tmp")
+                        val targetDir = if (dfmPath.exists() && dfmPath.isDirectory) {
+                            dfmPath
+                        } else {
+                            // 目录不存在，返回上一级
+                            dfmPath.parentFile ?: File("/data/data/com.tencent.tmgp.dfm/files")
+                        }
+                        
+                        // FileLister.canOpenDir 内部会自动尝试 ROOT，不需要额外判断
+                        if (FileLister.canOpenDir(targetDir)) {
+                            vm.jumpTo(vm.activePane, targetDir)
+                            refresh()
+                        } else {
+                            Toast.makeText(
+                                context,
+                                "无法访问目录: ${targetDir.absolutePath}",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                }
+            )
+            }
+        }
+    ) {
+        Box(Modifier.fillMaxSize()) {
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = paneBg,
+            topBar = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .background(barBg)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 2.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                            Icon(Icons.Default.Menu, contentDescription = stringResource(R.string.drawer_open), tint = onBar)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .combinedClickable(
+                                    onClick = { dialogEditPath = true },
+                                    onLongClick = {
+                                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        val clip = ClipData.newPlainText("path", vm.currentDir(vm.activePane).absolutePath)
+                                        clipboard.setPrimaryClip(clip)
+                                        Toast.makeText(context, "路径已复制", Toast.LENGTH_SHORT).show()
+                                    }
+                                )
+                        ) {
+                            Text(
+                                text = vm.currentDir(vm.activePane).absolutePath,
+                                color = onBar,
+                                fontSize = 13.sp,
+                                maxLines = 2,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
+                            )
+                        }
+                        Box {
+                            IconButton(onClick = { overflowOpen = true }) {
+                                Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.menu_more), tint = onBar)
+                            }
+                            DropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }, modifier = Modifier.heightIn(max = 480.dp)) {
+                                DropdownMenuItem(text = { Text(stringResource(R.string.bar_back)) }, onClick = {
+                                    overflowOpen = false
+                                    vm.goBack(vm.activePane)
+                                    refresh()
+                                }, enabled = vm.canGoBack(vm.activePane))
+                                DropdownMenuItem(text = { Text(stringResource(R.string.bar_forward)) }, onClick = {
+                                    overflowOpen = false
+                                    vm.goForward(vm.activePane)
+                                    refresh()
+                                }, enabled = vm.canGoForward(vm.activePane))
+                                DropdownMenuItem(text = { Text(stringResource(R.string.bar_up)) }, onClick = {
+                                    overflowOpen = false
+                                    vm.goUp(vm.activePane)
+                                    refresh()
+                                })
+                                HorizontalDivider()
+                                DropdownMenuItem(text = { Text(stringResource(R.string.menu_open_terminal)) }, onClick = {
+                                    overflowOpen = false
+                                    onOpenTerminal(vm.currentDir(vm.activePane).absolutePath, null, true, false)
+                                })
+                                DropdownMenuItem(text = { Text("搜索") }, onClick = {
+                                    overflowOpen = false
+                                    dialogSearch = true
+                                })
+                                DropdownMenuItem(text = { Text(stringResource(R.string.menu_refresh)) }, onClick = {
+                                    overflowOpen = false
+                                    refresh()
+                                })
+                                HorizontalDivider()
+                                DropdownMenuItem(text = { Text(stringResource(R.string.menu_add_bookmark)) }, onClick = {
+                                    overflowOpen = false
+                                    settings.addBookmark(vm.currentDir(vm.activePane).absolutePath)
+                                    Toast.makeText(context, R.string.bookmark_added, Toast.LENGTH_SHORT).show()
+                                })
+                                DropdownMenuItem(text = { Text(stringResource(R.string.menu_set_home)) }, onClick = {
+                                    overflowOpen = false
+                                    val pane = vm.activePane
+                                    val path = vm.currentDir(pane).absolutePath
+                                    if (pane == 0) {
+                                        settings.homeLeftPath = path
+                                    } else {
+                                        settings.homeRightPath = path
+                                    }
+                                    Toast.makeText(context, R.string.home_set, Toast.LENGTH_SHORT).show()
+                                })
+                                DropdownMenuItem(text = { Text("全选") }, onClick = {
+                                    overflowOpen = false
+                                    val currentFiles = if (vm.activePane == 0) leftFiles else rightFiles
+                                    vm.selectAllItems(vm.activePane, currentFiles)
+                                })
+                                DropdownMenuItem(text = { Text("取消选择") }, onClick = {
+                                    overflowOpen = false
+                                    vm.clearSelection(vm.activePane)
+                                })
+                            }
+                        }
+                    }
+                    Text(
+                        text = stringResource(R.string.header_stats_line, folderCount, fileCount, storageStr),
+                        color = subBar,
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(start = 48.dp, end = 48.dp, bottom = 6.dp)
+                    )
+                }
+            },
+            bottomBar = {}
+        ) { padding ->
+            Column(
+                modifier = Modifier
+                    .padding(padding)
+                    .fillMaxSize()
+                    .background(paneBg)
+            ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                if (settings.useDualPane) {
+                    // Dual pane layout
+                    FilePane(
+                        paneIndex = 0,
+                        vm = vm,
+                        currentDir = vm.leftDir,
+                        items = leftFiles,
+                        listLoading = leftLoading,
+                        darkTheme = darkTheme,
+                        paneDivider = paneDivider,
+                        onActivate = { vm.selectPane(0) },
+                        onChangeDir = { vm.navigatePane(0, it); refresh() },
+                        onOpenFile = { openFileEntry(it) },
+                        onEditTextFile = { inlineEditorFile = it },
+                        onRequestRename = { dialogRename = it },
+                        onRequestProps = { dialogProps = it },
+                        onRefresh = { refresh() },
+                        onCompressFiles = { compressDialogFiles = it },
+                        onExtractArchive = { extractDialogFile = it },
+                        onTransferToOther = { file, copy ->
+                            val otherPane = 1
+                            val dst = vm.currentDir(otherPane)
+                            val ok = if (copy) {
+                                RootAwareFileOps.copyRecursive(file, dst)
+                            } else {
+                                RootAwareFileOps.moveRecursive(file, dst)
+                            }
+                            Toast.makeText(context, if (ok) R.string.done else R.string.error_generic, Toast.LENGTH_SHORT).show()
+                            refresh()
+                        },
+                        onRequestRunScript = { scriptRunDialogFile = it },
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                    )
+                    Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(paneDivider))
+                    FilePane(
+                        paneIndex = 1,
+                        vm = vm,
+                        currentDir = vm.rightDir,
+                        items = rightFiles,
+                        listLoading = rightLoading,
+                        darkTheme = darkTheme,
+                        paneDivider = paneDivider,
+                        onActivate = { vm.selectPane(1) },
+                        onChangeDir = { vm.navigatePane(1, it); refresh() },
+                        onOpenFile = { openFileEntry(it) },
+                        onEditTextFile = { inlineEditorFile = it },
+                        onRequestRename = { dialogRename = it },
+                        onRequestProps = { dialogProps = it },
+                        onRefresh = { refresh() },
+                        onCompressFiles = { compressDialogFiles = it },
+                        onExtractArchive = { extractDialogFile = it },
+                        onTransferToOther = { file, copy ->
+                            val otherPane = 0
+                            val dst = vm.currentDir(otherPane)
+                            val ok = if (copy) {
+                                RootAwareFileOps.copyRecursive(file, dst)
+                            } else {
+                                RootAwareFileOps.moveRecursive(file, dst)
+                            }
+                            Toast.makeText(context, if (ok) R.string.done else R.string.error_generic, Toast.LENGTH_SHORT).show()
+                            refresh()
+                        },
+                        onRequestRunScript = { scriptRunDialogFile = it },
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                    )
+                } else {
+                    // Single pane layout - only show active pane
+                    val activePane = vm.activePane
+                    FilePane(
+                        paneIndex = activePane,
+                        vm = vm,
+                        currentDir = if (activePane == 0) vm.leftDir else vm.rightDir,
+                        items = if (activePane == 0) leftFiles else rightFiles,
+                        listLoading = if (activePane == 0) leftLoading else rightLoading,
+                        darkTheme = darkTheme,
+                        paneDivider = paneDivider,
+                        onActivate = { vm.selectPane(activePane) },
+                        onChangeDir = { vm.navigatePane(activePane, it); refresh() },
+                        onOpenFile = { openFileEntry(it) },
+                        onEditTextFile = { inlineEditorFile = it },
+                        onRequestRename = { dialogRename = it },
+                        onRequestProps = { dialogProps = it },
+                        onRefresh = { refresh() },
+                        onCompressFiles = { compressDialogFiles = it },
+                        onExtractArchive = { extractDialogFile = it },
+                        onTransferToOther = { file, copy ->
+                            val otherPane = if (activePane == 0) 1 else 0
+                            val dst = vm.currentDir(otherPane)
+                            val ok = if (copy) {
+                                RootAwareFileOps.copyRecursive(file, dst)
+                            } else {
+                                RootAwareFileOps.moveRecursive(file, dst)
+                            }
+                            Toast.makeText(context, if (ok) R.string.done else R.string.error_generic, Toast.LENGTH_SHORT).show()
+                            refresh()
+                        },
+                        onRequestRunScript = { scriptRunDialogFile = it },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+            SheetPeekRow(
+                background = bottomBarBg,
+                contentTint = bottomIconTint,
+                onExpand = { bottomSheetOpen = true }
+            )
+            }
+        }
+        if (bottomSheetOpen) {
+            ModalBottomSheet(
+                onDismissRequest = { bottomSheetOpen = false }
+            ) {
+                BottomRecentBookmarksSheetContent(
+                    settings = settings,
+                    onOpenPath = { f ->
+                        if (FileLister.canOpenDir(f)) {
+                            vm.jumpTo(vm.activePane, f)
+                            refresh()
+                        }
+                    },
+                    onDismiss = { bottomSheetOpen = false }
+                )
+            }
+        }
+        }
+    }
+
+    inlineEditorFile?.let { editFile ->
+        InlineTextEditorOverlay(
+            file = editFile,
+            onClose = { inlineEditorFile = null },
+            onSaved = { refresh() }
+        )
+    }
+
+    compressDialogFiles?.let { files ->
+        CompressDialog(
+            files = files,
+            targetDir = vm.currentDir(vm.activePane),
+            onDismiss = { compressDialogFiles = null },
+            onSuccess = { refresh() }
+        )
+    }
+
+    extractDialogFile?.let { zipFile ->
+        ExtractDialog(
+            zipFile = zipFile,
+            currentDir = vm.currentDir(vm.activePane),
+            onDismiss = { extractDialogFile = null },
+            onSuccess = { refresh() }
+        )
+    }
+
+    scriptRunDialogFile?.let { scriptFile ->
+        ScriptRunDialog(
+            file = scriptFile,
+            terminalPrefs = terminalPrefs,
+            onDismiss = { scriptRunDialogFile = null },
+            onExecute = { cwd, scriptPath, runAsRoot, extensionEnv ->
+                onOpenTerminal(cwd, scriptPath, runAsRoot, extensionEnv)
+            },
+            onEditBuiltin = { file ->
+                inlineEditorFile = file
+            }
+        )
+    }
+
+    MtDialogs(
+        vm = vm,
+        settings = settings,
+        context = context,
+        dialogPickCreate = dialogPickCreate,
+        setPick = { dialogPickCreate = it },
+        dialogCreateName = dialogCreateName,
+        setCreate = { dialogCreateName = it },
+        dialogRename = dialogRename,
+        setRename = { dialogRename = it },
+        dialogProps = dialogProps,
+        setProps = { dialogProps = it },
+        dialogSearch = dialogSearch,
+        setSearch = { dialogSearch = it },
+        searchField = searchField,
+        setSearchField = { searchField = it },
+        dialogSort = dialogSort,
+        setSort = { dialogSort = it },
+        dialogBookmarks = dialogBookmarks,
+        setBookmarks = { dialogBookmarks = it },
+        dialogSettings = dialogSettings,
+        setSettings = { dialogSettings = it },
+        dialogEditPath = dialogEditPath,
+        setEditPath = { dialogEditPath = it },
+        refresh = { refresh() },
+        propsRefreshTick = propsRefreshTick,
+        darkTheme = darkTheme,
+        onDarkThemeChange = onDarkThemeChange
+    )
+}
+
+@Composable
+private fun SheetPeekRow(
+    background: Color,
+    contentTint: Color,
+    onExpand: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(background)
+            .windowInsetsPadding(WindowInsets.navigationBars)
+            .pointerInput(Unit) {
+                detectVerticalDragGestures { _, dy ->
+                    if (dy < -28f) onExpand()
+                }
+            }
+            .clickable { onExpand() }
+            .padding(vertical = 6.dp)
+    ) {
+        HorizontalDivider(color = MtLightDivider.copy(alpha = 0.5f))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                Icons.Default.KeyboardArrowUp,
+                contentDescription = stringResource(R.string.sheet_peek_hint),
+                tint = contentTint,
+                modifier = Modifier.size(22.dp)
+            )
+            Text(
+                stringResource(R.string.sheet_peek_hint),
+                color = contentTint,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(start = 6.dp)
+            )
+        }
+    }
+}
+
+/** 内部存储：依次尝试系统主存储路径与常见模拟器挂载点。 */
+private fun firstOpenableInternalDir(): File? {
+    val paths = linkedSetOf<String>().apply {
+        Environment.getExternalStorageDirectory()?.absolutePath?.let { add(it) }
+        add("/storage/emulated/0")
+    }
+    for (path in paths) {
+        val f = File(path)
+        if (FileLister.canOpenDir(f)) return f
+    }
+    return null
+}
+
+

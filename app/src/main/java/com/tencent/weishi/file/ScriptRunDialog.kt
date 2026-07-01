@@ -1,0 +1,179 @@
+package com.tencent.weishi.file
+
+import android.widget.Toast
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.tencent.weishi.R
+import com.tencent.weishi.embedded.EmbeddedTermuxEnv
+import com.tencent.weishi.root.RootShell
+import com.tencent.weishi.terminal.TerminalPreferences
+import com.tencent.weishi.termux.TermuxRun
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+private fun needsRootHintForPath(path: String): Boolean {
+    val p = path.replace('\\', '/').lowercase()
+    if (p == "/" || p.matches(Regex("^/(system|data|vendor|product|odm|oem|apex|proc|sys|dev|config)(/|$)"))) {
+        return true
+    }
+    return p.startsWith("/data/") ||
+        p.startsWith("/system/") ||
+        p.startsWith("/vendor/") ||
+        p.startsWith("/product/") ||
+        p.contains("/adb/")
+}
+
+/** 脚本所在目录或路径需要 root 才能读写系统分区/根目录。 */
+private fun needsRootForScript(file: File): Boolean {
+    if (needsRootHintForPath(file.absolutePath)) return true
+    val parent = file.parentFile?.absolutePath?.replace('\\', '/') ?: return false
+    return needsRootHintForPath(parent)
+}
+
+/**
+ * 点击 .sh 后的操作对话框：环境、ROOT、编辑、执行（对齐 MT 类管理器交互）。
+ */
+@Composable
+internal fun ScriptRunDialog(
+    file: File,
+    terminalPrefs: TerminalPreferences,
+    onDismiss: () -> Unit,
+    onExecute: (cwd: String, scriptPath: String, runAsRoot: Boolean, extensionEnv: Boolean) -> Unit,
+    /** 应用内文本编辑器（免跳转外部） */
+    onEditBuiltin: (File) -> Unit
+) {
+    val context = LocalContext.current
+    var useRoot by remember(file.path) {
+        mutableStateOf(terminalPrefs.scriptExecUseRoot || needsRootForScript(file))
+    }
+
+    androidx.compose.runtime.LaunchedEffect(file.path) {
+        withContext(Dispatchers.IO) {
+            if (!EmbeddedTermuxEnv.isReady(context)) {
+                EmbeddedTermuxEnv.ensureExtractedBlocking(context)
+            }
+            if (RootShell.isAvailable() &&
+                (terminalPrefs.scriptExecUseRoot || useRoot || needsRootHintForPath(file.absolutePath))
+            ) {
+                RootShell.suInteractiveArgv()
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(file.name, maxLines = 2) },
+        text = {
+            Column(
+                Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(top = 4.dp)
+            ) {
+                Text(
+                    stringResource(R.string.script_dialog_prompt),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                if (useRoot) {
+                    Text(
+                        stringResource(R.string.script_dialog_warn_root),
+                        color = Color(0xFFD32F2F),
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                } else if (needsRootForScript(file)) {
+                    Text(
+                        "访问 /、/system、/data/adb 等路径需勾选「使用 ROOT」，否则脚本无法读取根目录下文件。",
+                        color = Color(0xFFFF9800),
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(
+                        checked = useRoot,
+                        onCheckedChange = { v -> useRoot = v }
+                    )
+                    Text(
+                        stringResource(R.string.script_use_root),
+                        modifier = Modifier.padding(start = 4.dp)
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    TextButton(
+                        onClick = {
+                            terminalPrefs.scriptExecUseRoot = useRoot
+                            Toast.makeText(context, R.string.script_prefs_saved, Toast.LENGTH_SHORT).show()
+                        }
+                    ) {
+                        Text(stringResource(R.string.script_btn_settings))
+                    }
+                    TextButton(
+                        onClick = {
+                            onEditBuiltin(file)
+                            onDismiss()
+                        }
+                    ) {
+                        Text(stringResource(R.string.script_btn_edit))
+                    }
+                    TextButton(
+                        onClick = {
+                            if (useRoot && !RootShell.isAvailable()) {
+                                Toast.makeText(context, R.string.script_root_unavailable, Toast.LENGTH_SHORT).show()
+                                return@TextButton
+                            }
+                            terminalPrefs.scriptExecUseRoot = useRoot
+                            val cwd = file.parentFile?.absolutePath ?: "/"
+                            val scriptPath = file.absolutePath
+                            onExecute(cwd, scriptPath, useRoot, useRoot)
+                            onDismiss()
+                        }
+                    ) {
+                        Text(stringResource(R.string.script_btn_execute))
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.cancel))
+            }
+        }
+    )
+}

@@ -1,0 +1,204 @@
+<resources>
+    <string name="app_name">汉堡管理器</string>
+
+    <string name="action_terminal">终端</string>
+    <string name="action_storage">存储权限</string>
+    <string name="action_new_folder">新建</string>
+    <string name="action_refresh">刷新</string>
+    <string name="action_up">上级</string>
+    <string name="action_paste">粘贴</string>
+
+    <string name="dialog_new_folder">新建文件夹</string>
+    <string name="folder_name">文件夹名称</string>
+    <string name="ok">确定</string>
+    <string name="cancel">取消</string>
+
+    <string name="rename">重命名</string>
+    <string name="properties">属性</string>
+    <string name="done">完成</string>
+    <string name="error_generic">操作失败</string>
+    <string name="exists">已存在同名项</string>
+
+    <string name="prop_path">路径：%1$s</string>
+    <string name="prop_type">类型：%1$s</string>
+    <string name="prop_size">大小：%1$s</string>
+    <string name="prop_time">修改时间：%1$s</string>
+    <string name="type_folder">文件夹</string>
+    <string name="type_file">文件</string>
+
+    <string name="clipboard_empty">剪贴板为空</string>
+    <string name="cannot_open_file">无法打开此文件</string>
+
+    <string name="menu_open">打开</string>
+    <string name="menu_copy">复制</string>
+    <string name="menu_cut">剪切</string>
+    <string name="menu_delete">删除</string>
+
+    <string name="copied">已复制到剪贴板</string>
+    <string name="cut">已剪切到剪贴板</string>
+
+    <string name="terminal_title">终端</string>
+    <string name="terminal_settings">设置</string>
+    <string name="terminal_prompt">$</string>
+    <string name="terminal_run">执行</string>
+    <string name="terminal_hist_up">上一条</string>
+    <string name="terminal_hist_down">下一条</string>
+    <string name="terminal_key_space">空格</string>
+    <string name="terminal_key_enter">回车</string>
+    <string name="terminal_font_size">字体大小</string>
+    <string name="terminal_colors">配色预设</string>
+    <string name="terminal_note_colors">配色在关闭对话框后立即生效。</string>
+
+    <string name="perm_storage_title">存储访问</string>
+    <string name="perm_storage_msg">浏览文件需要读取存储权限；Android 11 及以上建议在系统设置中授予「所有文件访问权限」。</string>
+    <string name="perm_go_settings">去设置</string>
+
+    <!-- 顶栏菜单 -->
+    <string name="menu_more">更多</string>
+    <string name="menu_refresh">刷新</string>
+    <string name="menu_search">搜索过滤</string>
+    <string name="menu_select_all">全选</string>
+    <string name="menu_filter">过滤扩展名</string>
+    <string name="menu_sort">排序方式</string>
+    <string name="menu_open_terminal">打开终端</string>
+    <string name="menu_hidden_files">隐藏文件</string>
+    <string name="menu_show_hidden">显示圆点隐藏项</string>
+    <string name="menu_bookmarks">书签</string>
+    <string name="menu_add_bookmark">添加书签</string>
+    <string name="menu_set_home">设为首页</string>
+    <string name="menu_go_home">回到首页</string>
+    <string name="home_not_set">当前栏尚未设置首页</string>
+    <string name="menu_swap_panes">交换窗口</string>
+    <string name="menu_settings">设置</string>
+    <string name="menu_exit">退出</string>
+
+    <string name="sort_by_name">按名称</string>
+    <string name="sort_by_size">按大小</string>
+    <string name="sort_by_time">按修改时间</string>
+    <string name="sort_asc">升序</string>
+    <string name="sort_desc">降序</string>
+
+    <string name="dialog_search_hint">过滤当前目录名称…</string>
+    <string name="dialog_filter_hint">扩展名，如 apk 或 .txt</string>
+    <string name="bookmark_added">已加入书签</string>
+    <string name="home_set">已设为当前栏首页</string>
+    <string name="settings_root_status">Root：%1$s</string>
+    <string name="root_available">可用</string>
+    <string name="root_unavailable">不可用</string>
+
+    <!-- 底栏 -->
+    <string name="bar_back">后退</string>
+    <string name="bar_forward">前进</string>
+    <string name="bar_up">上级</string>
+    <string name="bar_swap">交换</string>
+    <string name="bar_copy_to_other">复制到另一栏</string>
+    <string name="bar_move_to_other">移动到另一栏</string>
+    <string name="bar_new">新建</string>
+
+    <string name="dialog_new_title">新建</string>
+    <string name="new_file">新建文件</string>
+    <string name="new_folder">新建文件夹</string>
+    <string name="file_name">文件名</string>
+
+    <string name="menu_toggle_select">选择</string>
+    <string name="menu_edit_inline">编辑文本</string>
+    <string name="menu_run_script">在终端中运行</string>
+    <string name="script_dialog_prompt">请选择要执行的操作</string>
+    <string name="script_dialog_warn_root">您已勾选使用 ROOT 权限执行，请确保脚本中不含有危险代码！</string>
+    <string name="script_section_env">执行环境</string>
+    <string name="script_env_system">使用系统环境执行</string>
+    <string name="script_env_extension">使用扩展包环境执行</string>
+    <string name="script_use_root">使用 ROOT 权限执行</string>
+    <string name="script_btn_settings">设置</string>
+    <string name="script_btn_edit">编辑</string>
+    <string name="script_btn_execute">执行</string>
+    <string name="script_prefs_saved">已保存执行选项</string>
+    <string name="script_root_unavailable">未检测到 Root，无法以 ROOT 执行</string>
+    <string name="script_use_termux">使用 Termux 执行（真实 GNU bash 环境）</string>
+    <string name="script_termux_hint">需已安装 Termux；在其 ~/.termux/termux.properties 中设置 allow-external-apps=true，并在系统设置中授予本应用「在 Termux 环境中运行命令」。ROOT 或扩展环境时不可用。</string>
+    <string name="script_termux_failed">无法启动 Termux 执行（请检查权限与 Termux 设置），将改用内置终端</string>
+    <string name="permission_chmod">权限(chmod 三位八进制)</string>
+    <string name="permission_chown">用户:组（可选）</string>
+    <string name="apply_perm">应用权限</string>
+
+    <string name="terminal_paste_clip">粘贴剪贴板</string>
+    <string name="terminal_copy_out">复制输出</string>
+    <string name="terminal_subtitle_path">目录：%1$s</string>
+
+    <string name="drawer_title">快捷</string>
+    <string name="drawer_open">打开侧栏</string>
+    <string name="header_stats_line">文件夹:%1$d 文件:%2$d 储存:%3$s</string>
+    <string name="theme_dark_label">深色主题</string>
+    <string name="bar_transfer">传输</string>
+    <string name="transfer_copy">复制到另一栏</string>
+    <string name="transfer_move">移动到另一栏</string>
+    <string name="menu_toggle_hidden">显示隐藏项</string>
+
+    <!-- MT 侧栏 -->
+    <string name="drawer_subtitle_not_logged">未登录</string>
+    <string name="drawer_section_local">本地</string>
+    <string name="drawer_section_tools">工具</string>
+    <string name="drawer_root">根目录</string>
+    <string name="drawer_internal_storage">内部存储</string>
+    <string name="drawer_internal_unavailable">无法访问内部存储，请在菜单中授予存储权限</string>
+    <string name="drawer_apk_extract">安装包提取</string>
+    <string name="drawer_terminal">终端模拟器</string>
+
+    <!-- 底栏上滑面板 -->
+    <string name="sheet_tab_recent">最近</string>
+    <string name="sheet_tab_bookmarks">书签</string>
+    <string name="sheet_collapse">收起</string>
+    <string name="sheet_peek_hint">最近与书签</string>
+
+    <!-- 安装包提取 -->
+    <string name="apk_extract_action">提取</string>
+    <string name="apk_saved_path">已保存：%1$s</string>
+
+    <!-- 内置文本编辑器 -->
+    <string name="editor_loading">正在读取…</string>
+    <string name="editor_load_failed">无法读取文件（体积过大、无权限或编码异常）</string>
+    <string name="editor_save">保存</string>
+    <string name="editor_saved">已保存</string>
+    <string name="editor_save_failed">保存失败</string>
+    <string name="editor_discard_title">放弃更改？</string>
+    <string name="editor_discard_msg">关闭编辑器将丢失未保存的修改。</string>
+    <string name="editor_discard_ok">放弃</string>
+    <string name="editor_line_col">行:%1$d 列:%2$d</string>
+    <string name="editor_total_lines">共%1$d行</string>
+    <string name="editor_search">搜索</string>
+    <string name="editor_search_hint">搜索文本…</string>
+    <string name="editor_find_next">查找</string>
+    <string name="editor_search_not_found">未找到</string>
+
+    <!-- 压缩与解压缩 -->
+    <string name="compress_title">压缩为 ZIP</string>
+    <string name="compress_name">压缩包名称</string>
+    <string name="compress_name_empty">请输入压缩包名称</string>
+    <string name="compress_success">压缩成功</string>
+    <string name="compress_failed">压缩失败</string>
+    <string name="extract_title">解压 ZIP</string>
+    <string name="extract_hint">将解压到当前目录下的文件夹</string>
+    <string name="extract_folder_name">目标文件夹名称</string>
+    <string name="extract_name_empty">请输入文件夹名称</string>
+    <string name="extract_success">解压成功</string>
+    <string name="extract_failed">解压失败</string>
+    <string name="menu_compress">压缩</string>
+    <string name="menu_extract">解压</string>
+    <string name="menu_browse_archive">浏览压缩包</string>
+    <string name="menu_compress_selection">压缩选中项</string>
+    <string name="archive_long_press_hint">点击进入文件夹；点击已选项目切换选择；长按复制/移动到另一栏</string>
+    <string name="archive_selection_count">已选中 %1$d 项</string>
+    <string name="archive_clear_selection">取消选择</string>
+    <string name="archive_move_from_zip_ok">已移动到另一栏并从压缩包删除</string>
+    <string name="archive_empty">压缩包为空</string>
+    <string name="archive_extract_to">解压到: %1$s</string>
+    <string name="archive_extract_entry_title">解压选中项</string>
+    <string name="archive_extract_entry_hint">将解压「%1$s」及其内容到当前目录</string>
+    <string name="menu_copy_to_other">复制到另一栏</string>
+    <string name="menu_move_to_other">移动到另一栏</string>
+    <string name="no_selection">未选择任何项</string>
+    <string name="settings_dual_pane">双栏布局</string>
+    <string name="settings_single_pane">单栏布局</string>
+    <string name="settings_pane_mode">目录排列方式</string>
+    <string name="apk_search_hint">搜索应用名称或包名…</string>
+</resources>
