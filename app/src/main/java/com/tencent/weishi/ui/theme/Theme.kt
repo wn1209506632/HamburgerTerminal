@@ -13,12 +13,15 @@ private val MtDarkScheme = darkColorScheme(
     onBackground = MtTextPrimary,
     onSurface = MtTextPrimary,
     outline = MtDivider,
-    surfaceVariant = MtTopBar,
-    onSurfaceVariant = MtTextSecondary
+    surfaceVariant = MtSurfaceVariant,
+    onSurfaceVariant = MtTextSecondary,
+    error = MtError,
+    surfaceContainerHigh = MtTopBar,
+    surfaceContainerLow = MtPaneBackground
 )
 
 private val MtLightScheme = lightColorScheme(
-    primary = MtFolderAccent,
+    primary = MtLightFolderAccent,
     onPrimary = MtLightSurface,
     background = MtLightBackground,
     surface = MtLightSurface,
@@ -26,7 +29,9 @@ private val MtLightScheme = lightColorScheme(
     onSurface = MtLightOnSurface,
     outline = MtLightDivider,
     surfaceVariant = MtLightTopBar,
-    onSurfaceVariant = MtLightSecondary
+    onSurfaceVariant = MtLightSecondary,
+    surfaceContainerHigh = MtLightTopBar,
+    surfaceContainerLow = MtLightBackground
 )
 
 @Composable

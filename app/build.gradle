@@ -14,8 +14,8 @@ android {
         applicationId "com.tencent.weishi"
         minSdk 26
         targetSdk 36
-        versionCode 6
-        versionName "2.4"
+        versionCode 7
+        versionName "2.5"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         // 真机几乎均为 arm64；仅打包该 ABI 可明显减小 APK（x86 模拟器需 -PallEmbeddedAbis）
@@ -83,6 +83,7 @@ dependencies {
     implementation libs.androidx.compose.material3
     // Version aligned via Compose BOM
     implementation("androidx.compose.material:material-icons-core")
+    implementation("androidx.compose.material:material-icons-extended")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     testImplementation libs.junit
     androidTestImplementation libs.androidx.junit

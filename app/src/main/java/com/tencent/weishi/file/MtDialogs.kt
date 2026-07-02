@@ -41,6 +41,7 @@ import com.tencent.weishi.R
 import com.tencent.weishi.prefs.AppSettings
 import com.tencent.weishi.root.RootShell
 import com.tencent.weishi.ui.theme.MtFolderAccent
+import com.tencent.weishi.ui.theme.MtLightFolderAccent
 import com.tencent.weishi.ui.theme.MtTextSecondary
 import java.io.File
 
@@ -75,6 +76,8 @@ internal fun MtDialogs(
     darkTheme: Boolean,
     onDarkThemeChange: (Boolean) -> Unit
 ) {
+    val accentCol = if (darkTheme) MtFolderAccent else MtLightFolderAccent
+
     dialogPickCreate?.let { pane ->
         AlertDialog(
             onDismissRequest = { setPick(null) },
@@ -213,7 +216,7 @@ internal fun MtDialogs(
                             }
                             setBookmarks(false)
                         }) {
-                            Text(path, color = MtFolderAccent, style = MaterialTheme.typography.bodySmall)
+                            Text(path, color = accentCol, style = MaterialTheme.typography.bodySmall)
                         }
                     }
                     if (marks.isEmpty()) {
@@ -256,7 +259,7 @@ internal fun MtDialogs(
                         Text(
                             "系统状态",
                             style = MaterialTheme.typography.labelLarge,
-                            color = MtFolderAccent
+                            color = accentCol
                         )
                         LaunchedEffect(rootProbeKey) {
                             com.tencent.weishi.root.SuResolver.ensureInitialized()
@@ -280,7 +283,7 @@ internal fun MtDialogs(
                         Text(
                             "外观设置",
                             style = MaterialTheme.typography.labelLarge,
-                            color = MtFolderAccent
+                            color = accentCol
                         )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -310,7 +313,7 @@ internal fun MtDialogs(
                         Text(
                             "布局模式",
                             style = MaterialTheme.typography.labelLarge,
-                            color = MtFolderAccent,
+                            color = accentCol,
                             modifier = Modifier.padding(bottom = 8.dp)
                         )
                         Row(
@@ -374,7 +377,7 @@ internal fun MtDialogs(
                         Text(
                             "ROOT 管理器",
                             style = MaterialTheme.typography.labelLarge,
-                            color = MtFolderAccent,
+                            color = accentCol,
                             modifier = Modifier.padding(bottom = 4.dp)
                         )
                         
@@ -396,7 +399,7 @@ internal fun MtDialogs(
                             Text(
                                 "已保存为默认: ${settings.customSuPath}",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MtFolderAccent,
+                                color = accentCol,
                                 modifier = Modifier.padding(bottom = 4.dp)
                             )
                         }

@@ -26,6 +26,11 @@ class DualPaneViewModel : ViewModel() {
     var refreshTrigger by mutableIntStateOf(0)
         private set
 
+    /** 外部调用：强制刷新当前文件列表（不改变目录） */
+    fun requestRefresh() {
+        refreshTrigger++
+    }
+
     var leftDir by mutableStateOf(defaultRoot())
         private set
 
@@ -45,6 +50,10 @@ class DualPaneViewModel : ViewModel() {
     var rightSelection by mutableStateOf<Set<File>>(emptySet())
         private set
 
+    /** 点选范围锚点：记录当前选中的起始栏和行索引 */
+    private var selectionAnchorPane: Int? = null
+    private var selectionAnchorIndex: Int? = null
+
     fun selectPane(index: Int) {
         activePane = index.coerceIn(0, 1)
     }
@@ -57,12 +66,16 @@ class DualPaneViewModel : ViewModel() {
                 leftBack.addLast(leftDir)
                 leftDir = dir
                 leftSelection = emptySet()
+                selectionAnchorPane = null
+                selectionAnchorIndex = null
             }
             1 -> {
                 rightForward.clear()
                 rightBack.addLast(rightDir)
                 rightDir = dir
                 rightSelection = emptySet()
+                selectionAnchorPane = null
+                selectionAnchorIndex = null
             }
         }
     }
@@ -77,12 +90,16 @@ class DualPaneViewModel : ViewModel() {
                 leftBack.clear()
                 leftForward.clear()
                 leftSelection = emptySet()
+                selectionAnchorPane = null
+                selectionAnchorIndex = null
             }
             1 -> {
                 rightDir = dir
                 rightBack.clear()
                 rightForward.clear()
                 rightSelection = emptySet()
+                selectionAnchorPane = null
+                selectionAnchorIndex = null
             }
         }
         refreshTrigger++
@@ -95,12 +112,16 @@ class DualPaneViewModel : ViewModel() {
                 leftForward.addLast(leftDir)
                 leftDir = leftBack.removeLast()
                 leftSelection = emptySet()
+                selectionAnchorPane = null
+                selectionAnchorIndex = null
             }
             1 -> {
                 if (rightBack.isEmpty()) return
                 rightForward.addLast(rightDir)
                 rightDir = rightBack.removeLast()
                 rightSelection = emptySet()
+                selectionAnchorPane = null
+                selectionAnchorIndex = null
             }
         }
     }
@@ -112,12 +133,16 @@ class DualPaneViewModel : ViewModel() {
                 leftBack.addLast(leftDir)
                 leftDir = leftForward.removeLast()
                 leftSelection = emptySet()
+                selectionAnchorPane = null
+                selectionAnchorIndex = null
             }
             1 -> {
                 if (rightForward.isEmpty()) return
                 rightBack.addLast(rightDir)
                 rightDir = rightForward.removeLast()
                 rightSelection = emptySet()
+                selectionAnchorPane = null
+                selectionAnchorIndex = null
             }
         }
     }
@@ -130,12 +155,16 @@ class DualPaneViewModel : ViewModel() {
                 leftBack.clear()
                 leftForward.clear()
                 leftSelection = emptySet()
+                selectionAnchorPane = null
+                selectionAnchorIndex = null
             }
             1 -> {
                 rightDir = dir
                 rightBack.clear()
                 rightForward.clear()
                 rightSelection = emptySet()
+                selectionAnchorPane = null
+                selectionAnchorIndex = null
             }
         }
     }
@@ -218,9 +247,11 @@ class DualPaneViewModel : ViewModel() {
 
     fun clearSelection(pane: Int) {
         when (pane) {
-            0 -> leftSelection = emptySet()
-            1 -> rightSelection = emptySet()
+            0 -> { leftSelection = emptySet() }
+            1 -> { rightSelection = emptySet() }
         }
+        selectionAnchorPane = null
+        selectionAnchorIndex = null
     }
 
     fun selectAll(pane: Int, files: List<File>) {
@@ -235,7 +266,49 @@ class DualPaneViewModel : ViewModel() {
     }
 
     /**
-     * 按列表索引闭区间选中（用于左滑划选）；[..] 与 [displayedItems] 顺序一致（含「..」）。
+     * 点选处理：
+     * - 已选中 → 仅取消该项，其他不受影响
+     * - 未选中且当前无选中 → 选中该项，设为锚点
+     * - 未选中且已有选中 → 从锚点到该项全部选中（追加到已有选中）
+     */
+    fun handleItemClick(pane: Int, file: File, displayedItems: List<ListedItem>, clickedIndex: Int) {
+        val currentSel = selection(pane)
+        if (currentSel.contains(file)) {
+            // 已选中 → 仅取消该项
+            when (pane) {
+                0 -> leftSelection = currentSel - file
+                1 -> rightSelection = currentSel - file
+            }
+            // 如果取消后无选中项，清除锚点
+            val remaining = if (pane == 0) leftSelection else rightSelection
+            if (remaining.isEmpty()) {
+                selectionAnchorPane = null
+                selectionAnchorIndex = null
+            }
+        } else if (currentSel.isEmpty()) {
+            // 无选中 → 选中该项并设为锚点
+            when (pane) {
+                0 -> leftSelection = currentSel + file
+                1 -> rightSelection = currentSel + file
+            }
+            selectionAnchorPane = pane
+            selectionAnchorIndex = clickedIndex
+        } else if (selectionAnchorPane == pane && selectionAnchorIndex != null) {
+            // 同栏已有选中 → 从锚点到当前项追加范围选中
+            selectIndexRangeInclusive(pane, displayedItems, selectionAnchorIndex!!, clickedIndex)
+        } else {
+            // 不同栏或无锚点 → 仅选中该项
+            when (pane) {
+                0 -> leftSelection = currentSel + file
+                1 -> rightSelection = currentSel + file
+            }
+            selectionAnchorPane = pane
+            selectionAnchorIndex = clickedIndex
+        }
+    }
+
+    /**
+     * 按列表索引闭区间追加选中（添加到已有选中项中）
      */
     fun selectIndexRangeInclusive(pane: Int, displayedItems: List<ListedItem>, fromIndex: Int, toIndex: Int) {
         if (displayedItems.isEmpty()) return
@@ -245,8 +318,8 @@ class DualPaneViewModel : ViewModel() {
         val hi = maxOf(a, b)
         val files = displayedItems.subList(lo, hi + 1).map { it.file }.toSet()
         when (pane) {
-            0 -> leftSelection = files
-            1 -> rightSelection = files
+            0 -> leftSelection = leftSelection + files
+            1 -> rightSelection = rightSelection + files
         }
     }
 

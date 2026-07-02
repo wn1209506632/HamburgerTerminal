@@ -1,7 +1,6 @@
 package com.tencent.weishi
 
 import android.app.Application
-import com.tencent.weishi.embedded.EmbeddedTermuxEnv
 import com.tencent.weishi.file.FileLister
 import com.tencent.weishi.prefs.AppSettings
 import com.tencent.weishi.root.RootShell
@@ -13,7 +12,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
- * 启动时在后台解压内置 bash / busybox，缩短首次进终端的等待。
+ * Application：轻量初始化 su 路径探测。
+ * Termux 解压和 Root Shell 预热延迟到首次使用时执行，加快冷启动。
  */
 class WeishiApp : Application() {
 
@@ -22,11 +22,11 @@ class WeishiApp : Application() {
     override fun onCreate() {
         super.onCreate()
         SuResolver.bind(AppSettings(this))
+        // 延迟重初始化：只在后台做轻量 su 路径探测，
+        // termux 解压和 root shell 预热推迟到首次打开终端时执行，显著加快冷启动
         appScope.launch(Dispatchers.IO) {
             try {
                 SuResolver.ensureInitialized()
-                EmbeddedTermuxEnv.ensureExtractedBlocking(this@WeishiApp)
-                RootShell.warmInteractiveSuCache()
             } catch (_: Exception) {
             }
         }

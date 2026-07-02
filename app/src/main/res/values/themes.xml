@@ -1,4 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.MiniDualFile" parent="android:Theme.Material.Light.NoActionBar" />
+    <!-- 启动主题：深色背景消除白屏，无ActionBar -->
+    <style name="Theme.MiniDualFile" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@drawable/splash_bg</item>
+        <item name="android:statusBarColor">@color/top_bar_dark</item>
+        <item name="android:navigationBarColor">@color/top_bar_dark</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
 </resources>

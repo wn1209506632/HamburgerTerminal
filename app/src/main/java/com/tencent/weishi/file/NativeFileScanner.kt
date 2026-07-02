@@ -14,27 +14,27 @@ object NativeFileScanner {
     
     private const val TAG = "NativeFileScanner"
     private var isLibraryLoaded = false
-    
+    @Volatile private var suInitialized = false
+
     init {
         try {
             System.loadLibrary("hamburger_native")
             isLibraryLoaded = true
             AppLog.d(TAG, "Native library loaded")
-            
-            // 自动探测并测试 su
-            initializeSu()
+            // 不再在此处初始化 su，延迟到首次扫描时执行，加快冷启动
         } catch (e: UnsatisfiedLinkError) {
             AppLog.e(TAG, "Failed to load native library", e)
             isLibraryLoaded = false
         }
     }
-    
+
     /**
-     * 初始化 su 路径探测
+     * 延迟初始化 su（首次扫描前调用一次即可）
      */
-    private fun initializeSu() {
-        if (!isLibraryLoaded) return
+    private fun ensureSuInitialized() {
+        if (suInitialized) return
         try {
+            suInitialized = true
             com.tencent.weishi.root.SuResolver.ensureInitialized()
             val suAvailable = testSuAvailable()
             val suPath = getCurrentSuPath()
@@ -64,7 +64,8 @@ object NativeFileScanner {
             AppLog.w(TAG, "Native library not loaded")
             return null
         }
-        
+        ensureSuInitialized()
+
         return try {
             scanDirectoryNative(path)
         } catch (e: Exception) {
@@ -94,7 +95,8 @@ object NativeFileScanner {
             AppLog.w(TAG, "Native library not loaded")
             return null
         }
-        
+        ensureSuInitialized()
+
         return try {
             scanDirectoryFilteredNative(path, showHidden, nameFilter, sortMode, sortAscending)
         } catch (e: Exception) {
@@ -109,7 +111,9 @@ object NativeFileScanner {
      */
     fun canAccessDirectory(path: String): Boolean {
         if (!isLibraryLoaded) return false
-        
+        // 不调用 ensureSuInitialized()：canAccessDirectory 频繁调用（导航、返回等），
+        // 不应触发昂贵的 su 探测。C++ 层在 opendir 失败时才会按需调用 su。
+
         return try {
             canAccessDirectoryNative(path)
         } catch (e: Exception) {

@@ -238,6 +238,14 @@ static bool scanNative(const std::string& path, std::vector<FileEntry>& entries)
             fe.mode = st.st_mode & 0777;
             fe.is_dir = S_ISDIR(st.st_mode);
             fe.modified = st.st_mtime * 1000LL;
+        } else if (lstat(fullPath.c_str(), &st) == 0) {
+            // stat 失败（可能是断开的符号链接），用 lstat 兜底
+            fe.size = st.st_size;
+            fe.mode = st.st_mode & 0777;
+            fe.is_dir = S_ISDIR(st.st_mode);
+            if (S_ISLNK(st.st_mode)) fe.is_dir = false;  // 符号链接不当目录
+            fe.modified = st.st_mtime * 1000LL;
+            statFailures++;  // 仍计入失败，但至少有基本信息
         } else {
             // stat 失败，使用 dirent 的类型信息
             statFailures++;
@@ -407,13 +415,15 @@ static bool scanDirectory(const std::string& path, std::vector<FileEntry>& entri
     }
 
     bool nativeSuccess = scanNative(path, nativeEntries);
-    bool rootSuccess = scanRoot(path, rootEntries);
 
     if (nativeSuccess && !nativeEntries.empty()) {
         entries = nativeEntries;
         LOGD("Using native scan result: %s (%zu entries)", path.c_str(), entries.size());
         return true;
     }
+
+    // 原生扫描失败或无结果，才尝试 ROOT 扫描
+    bool rootSuccess = scanRoot(path, rootEntries);
 
     if (rootSuccess && !rootEntries.empty()) {
         entries = rootEntries;

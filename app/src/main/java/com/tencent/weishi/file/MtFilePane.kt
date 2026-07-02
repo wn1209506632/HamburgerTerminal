@@ -6,12 +6,10 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.Spring
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.DropdownMenu
@@ -42,18 +41,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.style.TextOverflow
 import com.tencent.weishi.R
 import com.tencent.weishi.root.RootShell
 import com.tencent.weishi.ui.theme.MtDivider
 import com.tencent.weishi.ui.theme.MtFolderAccent
 import com.tencent.weishi.ui.theme.MtLightBackground
 import com.tencent.weishi.ui.theme.MtLightDivider
+import com.tencent.weishi.ui.theme.MtLightFolderAccent
 import com.tencent.weishi.ui.theme.MtLightOnSurface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -65,9 +66,6 @@ import com.tencent.weishi.ui.theme.MtTextPrimary
 import com.tencent.weishi.ui.theme.MtTextSecondary
 import java.io.File
 import kotlin.math.abs
-import kotlin.math.roundToInt
-import kotlin.math.abs
-import kotlin.math.roundToInt
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -94,16 +92,14 @@ internal fun FilePane(
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    val density = LocalDensity.current
     val selection = vm.selection(paneIndex)
     val isActive = vm.activePane == paneIndex
     val titleColor = if (darkTheme) MtTextPrimary else MtLightOnSurface
     val fgSub = if (darkTheme) MtTextSecondary else MtLightSecondary
     val paneCol = if (darkTheme) MtPaneBackground else MtLightBackground
+    val accentCol = if (darkTheme) MtFolderAccent else MtLightFolderAccent
+    val selectedOverlay = if (darkTheme) MtSelectedOverlay else MtLightFolderAccent.copy(alpha = 0.25f)
     val rowDivider = if (darkTheme) MtDivider.copy(alpha = 0.35f) else MtLightDivider.copy(alpha = 0.6f)
-
-    val swipePx = remember(density) { with(density) { 52.dp.toPx() } }
-    val rowStridePx = remember(density) { with(density) { 56.dp.toPx() }.coerceAtLeast(40f) }
 
     val displayedItems = remember(currentDir, items) {
         val p = currentDir.parentFile
@@ -166,7 +162,7 @@ internal fun FilePane(
         if (browseZip == null && listLoading) {
             LinearProgressIndicator(
                 modifier = Modifier.fillMaxWidth(),
-                color = MtFolderAccent,
+                color = accentCol,
                 trackColor = Color.Transparent
             )
         }
@@ -224,9 +220,6 @@ internal fun FilePane(
                         label = "itemScale"
                     )
                     
-                    val interactionSource = remember(entry.file.path, entry.displayName) {
-                        MutableInteractionSource()
-                    }
                     val selected = selection.contains(entry.file)
                     val (painter, typeTint) = FileTypeIcon.painterFor(entry)
                     val nameLine = entry.displayName ?: entry.file.name
@@ -246,8 +239,8 @@ internal fun FilePane(
                     
                     // 计算背景色：按压态 > 选中态 > 透明
                     val backgroundColor = when {
-                        isPressed -> MtSelectedOverlay.copy(alpha = if (darkTheme) 0.6f else 0.3f)
-                        selected -> Color(0xFF4EC9B0).copy(alpha = if (darkTheme) 0.4f else 0.3f) // 蓝绿色选中高亮
+                        isPressed -> selectedOverlay.copy(alpha = if (darkTheme) 0.6f else 0.3f)
+                        selected -> accentCol.copy(alpha = if (darkTheme) 0.18f else 0.15f)
                         else -> Color.Transparent
                     }
                     
@@ -270,38 +263,59 @@ internal fun FilePane(
                                     stiffness = Spring.StiffnessMedium
                                 )
                             )
-                            .background(backgroundColor)
-                            .pointerInput(entry.file.path) {
-                                detectTapGestures(
-                                    onPress = {
-                                        isPressed = true
-                                        val released = tryAwaitRelease()
-                                        isPressed = false
-                                        if (released) {
-                                            // 正常点击
+                            .background(
+                                color = backgroundColor,
+                                shape = RoundedCornerShape(8.dp)
+                            )
+                            .pointerInput(paneIndex, rowIndex) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                    val downPos = down.position
+                                    var committed = false
+                                    while (true) {
+                                        val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                                        val change = event.changes.firstOrNull() ?: break
+                                        if (!change.pressed) break
+                                        val dx = change.position.x - downPos.x
+                                        val dy = change.position.y - downPos.y
+                                        if (!committed) {
+                                            if (abs(dx) > viewConfiguration.touchSlop && abs(dx) > abs(dy)) {
+                                                if (dx < -viewConfiguration.touchSlop) {
+                                                    // 左滑 → 选中该项，进入多选模式
+                                                    committed = true
+                                                    onActivate()
+                                                    vm.toggleSelect(paneIndex, entry.file)
+                                                    change.consume()
+                                                } else {
+                                                    // 右滑 → 不处理，交给系统
+                                                    break
+                                                }
+                                            }
+                                        } else {
+                                            change.consume()
                                         }
                                     }
-                                )
+                                }
                             }
                             .combinedClickable(
-                                interactionSource = interactionSource,
-                                indication = LocalIndication.current,
                                 onClick = {
                                     onActivate()
-                                    if (selection.isNotEmpty()) {
+                                    if (selected) {
+                                        // 已选中 → 仅取消该项
                                         vm.toggleSelect(paneIndex, entry.file)
+                                        if (selection.isEmpty()) vm.clearSelection(paneIndex)
+                                    } else if (selection.isNotEmpty()) {
+                                        // 已有选中项 → 范围选中
+                                        vm.handleItemClick(paneIndex, entry.file, displayedItems, rowIndex)
                                     } else {
+                                        // 无选中 → 正常打开文件/目录
                                         when {
                                             !entry.isDirectory &&
                                                 entry.file.extension.equals("apk", ignoreCase = true) -> {
                                                 try {
                                                     IntentOpen.tryInstallApkDirect(context, entry.file)
-                                                } catch (e: Exception) {
-                                                    Toast.makeText(
-                                                        context,
-                                                        context.getString(R.string.error_generic),
-                                                        Toast.LENGTH_SHORT
-                                                    ).show()
+                                                } catch (_: Exception) {
+                                                    Toast.makeText(context, context.getString(R.string.error_generic), Toast.LENGTH_SHORT).show()
                                                 }
                                             }
                                             !entry.isDirectory &&
@@ -322,56 +336,13 @@ internal fun FilePane(
                                     menuOpen = true
                                 }
                             )
-                            .pointerInput(rowIndex, displayedItems.size, swipePx, rowStridePx) {
-                                var accX = 0f
-                                var startY = 0f
-                                var committed = false
-                                var totalYAfterSwipe = 0f
-
-                                detectHorizontalDragGestures(
-                                    onDragStart = { start ->
-                                        accX = 0f
-                                        startY = start.y
-                                        committed = false
-                                        totalYAfterSwipe = 0f
-                                    },
-                                    onHorizontalDrag = { change, dragAmount ->
-                                        // 只关心“水平左滑接管”，纵向拖动用于扩展范围。
-                                        // detectHorizontalDragGestures 的 dragAmount 是 Float（水平增量）。
-                                        accX += dragAmount
-                                        totalYAfterSwipe = change.position.y - startY
-
-                                        if (!committed) {
-                                            if (accX < -swipePx) {
-                                                committed = true
-                                                onActivate()
-                                                vm.selectIndexRangeInclusive(
-                                                    paneIndex,
-                                                    displayedItems,
-                                                    rowIndex,
-                                                    rowIndex
-                                                )
-                                                totalYAfterSwipe = 0f
-                                                change.consume()
-                                            }
-                                        } else {
-                                            change.consume()
-                                            // 行高在不同文件名/字体下会波动：用更敏感的分母让“轻微上下拖动”也能触发范围更新。
-                                            val denom = rowStridePx * 0.7f
-                                            val deltaRows = (totalYAfterSwipe / denom).roundToInt()
-                                            val endIdx = (rowIndex + deltaRows).coerceIn(displayedItems.indices)
-                                            vm.selectIndexRangeInclusive(paneIndex, displayedItems, rowIndex, endIdx)
-                                        }
-                                    }
-                                )
-                            }
-                            .padding(horizontal = 6.dp, vertical = 10.dp),
+                            .padding(horizontal = 8.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
                             painter = painter,
                             contentDescription = null,
-                            tint = typeTint ?: MtFolderAccent,
+                            tint = typeTint ?: accentCol,
                             modifier = Modifier
                                 .size(40.dp)
                                 .padding(end = 10.dp)
@@ -394,7 +365,8 @@ internal fun FilePane(
                                 color = fgSub,
                                 fontSize = 12.sp,
                                 lineHeight = 15.sp,
-                                maxLines = 3,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
@@ -405,7 +377,7 @@ internal fun FilePane(
                                     text = "已选中 ${selection.size} 项",
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                                     fontSize = 12.sp,
-                                    color = MtFolderAccent
+                                    color = accentCol
                                 )
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.menu_copy_to_other)) },

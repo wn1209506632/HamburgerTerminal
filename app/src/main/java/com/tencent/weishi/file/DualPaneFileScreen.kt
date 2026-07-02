@@ -5,10 +5,12 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.os.Environment
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -31,9 +34,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DrawerValue
@@ -68,6 +75,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.style.TextOverflow
 import com.tencent.weishi.R
 import com.tencent.weishi.prefs.AppSettings
 import com.tencent.weishi.root.RootShell
@@ -76,6 +84,7 @@ import com.tencent.weishi.ui.theme.MtDivider
 import com.tencent.weishi.ui.theme.MtFolderAccent
 import com.tencent.weishi.ui.theme.MtLightBackground
 import com.tencent.weishi.ui.theme.MtLightDivider
+import com.tencent.weishi.ui.theme.MtLightFolderAccent
 import com.tencent.weishi.ui.theme.MtLightOnSurface
 import com.tencent.weishi.ui.theme.MtLightSecondary
 import com.tencent.weishi.ui.theme.MtLightSurface
@@ -107,8 +116,8 @@ fun DualPaneFileScreen(
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
 
-    val barBg = if (darkTheme) MtTopBar else MtLightTopBar
-    val bottomBarBg = if (darkTheme) MtTopBar else MtLightSurface
+    val barBg = if (darkTheme) MtTopBar.copy(alpha = 0.88f) else MtLightTopBar.copy(alpha = 0.88f)
+    val bottomBarBg = if (darkTheme) MtTopBar.copy(alpha = 0.85f) else MtLightSurface.copy(alpha = 0.85f)
     val bottomIconTint = if (darkTheme) MtTextPrimary else MtLightOnSurface
     val paneBg = if (darkTheme) MtPaneBackground else MtLightBackground
     val onBar = if (darkTheme) MtTextPrimary else MtLightOnSurface
@@ -157,9 +166,10 @@ fun DualPaneFileScreen(
         fileCache.clear()
         tick++
         propsRefreshTick++
+        vm.requestRefresh()  // 确保 LaunchedEffect 重新触发
     }
-    val CACHE_DURATION_MS = 10000L // 10秒缓存有效期（增加缓存时间）
-    val MAX_CACHE_SIZE = 30 // 最多缓存30个目录（增加缓存容量）
+    val CACHE_DURATION_MS = 3000L // 3秒缓存有效期（缩短以更快反映文件变更）
+    val MAX_CACHE_SIZE = 30 // 最多缓存30个目录
     
     // 清理过期缓存
     fun cleanCache() {
@@ -189,6 +199,23 @@ fun DualPaneFileScreen(
     }
     LaunchedEffect(vm.rightDir.absolutePath) {
         settings.noteRecentOpened(vm.rightDir.absolutePath)
+    }
+
+    // 系统返回键处理：有选中→清除选中；有上级目录→返回上一层；根目录→退出
+    BackHandler {
+        val pane = vm.activePane
+        val sel = vm.selection(pane)
+        if (sel.isNotEmpty()) {
+            vm.clearSelection(pane)
+        } else {
+            val cur = vm.currentDir(pane)
+            val parent = cur.parentFile
+            if (parent != null && FileLister.canOpenDir(parent)) {
+                vm.goUp(pane)
+            } else {
+                onExitApp()
+            }
+        }
     }
 
     // 左栏文件加载 - 优化版
@@ -300,7 +327,7 @@ fun DualPaneFileScreen(
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
-            ModalDrawerSheet {
+            ModalDrawerSheet(drawerContainerColor = Color.Transparent) {
             MtSideDrawerContent(
                 modifier = Modifier.fillMaxHeight(),
                 settings = settings,
@@ -409,7 +436,7 @@ fun DualPaneFileScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 2.dp, vertical = 4.dp),
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(onClick = { scope.launch { drawerState.open() } }) {
@@ -420,6 +447,10 @@ fun DualPaneFileScreen(
                                 .weight(1f)
                                 .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState())
+                                .background(
+                                    color = if (darkTheme) MtPaneBackground else MtLightBackground,
+                                    shape = RoundedCornerShape(10.dp)
+                                )
                                 .combinedClickable(
                                     onClick = { dialogEditPath = true },
                                     onLongClick = {
@@ -435,7 +466,7 @@ fun DualPaneFileScreen(
                                 color = onBar,
                                 fontSize = 13.sp,
                                 maxLines = 2,
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                             )
                         }
                         Box {
@@ -508,7 +539,18 @@ fun DualPaneFileScreen(
                     )
                 }
             },
-            bottomBar = {}
+            bottomBar = {
+                MtBottomNavBar(
+                    vm = vm,
+                    settings = settings,
+                    darkTheme = darkTheme,
+                    background = bottomBarBg,
+                    contentTint = bottomIconTint,
+                    onExpandSheet = { bottomSheetOpen = true },
+                    onAdd = { dialogPickCreate = vm.activePane },
+                    onOpenBookmarks = { dialogBookmarks = true }
+                )
+            }
         ) { padding ->
             Column(
                 modifier = Modifier
@@ -622,12 +664,7 @@ fun DualPaneFileScreen(
                     )
                 }
             }
-            SheetPeekRow(
-                background = bottomBarBg,
-                contentTint = bottomIconTint,
-                onExpand = { bottomSheetOpen = true }
-            )
-            }
+            } // close paneBg Column
         }
         if (bottomSheetOpen) {
             ModalBottomSheet(
@@ -720,42 +757,119 @@ fun DualPaneFileScreen(
 }
 
 @Composable
-private fun SheetPeekRow(
+private fun MtBottomNavBar(
+    vm: DualPaneViewModel,
+    settings: AppSettings,
+    darkTheme: Boolean,
     background: Color,
     contentTint: Color,
-    onExpand: () -> Unit
+    onExpandSheet: () -> Unit,
+    onAdd: () -> Unit,
+    onOpenBookmarks: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
+    val accent = if (darkTheme) MtFolderAccent else MtLightFolderAccent
+    var recentMenuOpen by remember { mutableStateOf(false) }
+
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .background(background)
             .windowInsetsPadding(WindowInsets.navigationBars)
-            .pointerInput(Unit) {
-                detectVerticalDragGestures { _, dy ->
-                    if (dy < -28f) onExpand()
-                }
-            }
-            .clickable { onExpand() }
-            .padding(vertical = 6.dp)
     ) {
-        HorizontalDivider(color = MtLightDivider.copy(alpha = 0.5f))
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onExpandSheet() }
+                .padding(vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
-                Icons.Default.KeyboardArrowUp,
-                contentDescription = stringResource(R.string.sheet_peek_hint),
-                tint = contentTint,
-                modifier = Modifier.size(22.dp)
-            )
-            Text(
-                stringResource(R.string.sheet_peek_hint),
-                color = contentTint,
-                fontSize = 13.sp,
-                modifier = Modifier.padding(start = 6.dp)
-            )
+            // 最近
+            Box(modifier = Modifier.weight(1f)) {
+                IconButton(
+                    onClick = { recentMenuOpen = true },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        Icons.Default.History,
+                        contentDescription = "最近",
+                        tint = contentTint,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                DropdownMenu(expanded = recentMenuOpen, onDismissRequest = { recentMenuOpen = false }, modifier = Modifier.heightIn(max = 400.dp)) {
+                    val recents = settings.recentPaths()
+                    if (recents.isEmpty()) {
+                        DropdownMenuItem(text = { Text("暂无最近记录") }, onClick = { recentMenuOpen = false })
+                    } else {
+                        for (path in recents.take(15)) {
+                            DropdownMenuItem(
+                                text = { Text(path, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp) },
+                                onClick = {
+                                    recentMenuOpen = false
+                                    val f = File(path)
+                                    if (FileLister.canOpenDir(f)) {
+                                        vm.jumpTo(vm.activePane, f)
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+            // 书签
+            IconButton(
+                onClick = onOpenBookmarks,
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    Icons.Default.Bookmark,
+                    contentDescription = "书签",
+                    tint = contentTint,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            // 添加
+            IconButton(
+                onClick = onAdd,
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    Icons.Default.Add,
+                    contentDescription = "添加",
+                    tint = accent,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+            // 同步到另一栏
+            IconButton(
+                onClick = {
+                    val from = vm.activePane
+                    val to = if (from == 0) 1 else 0
+                    vm.navigatePane(to, vm.currentDir(from))
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    Icons.Default.SwapHoriz,
+                    contentDescription = "同步",
+                    tint = contentTint,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            // 上一层
+            IconButton(
+                onClick = { vm.goUp(vm.activePane) },
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    Icons.Default.ArrowUpward,
+                    contentDescription = "上一层",
+                    tint = contentTint,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
         }
     }
 }

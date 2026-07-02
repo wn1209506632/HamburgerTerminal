@@ -7,7 +7,7 @@ import androidx.compose.ui.graphics.painter.Painter
 import com.tencent.weishi.R
 
 /**
- * 按扩展名返回类型着色（控制体积：共用矢量，靠 tint 区分大类）。
+ * 按扩展名返回类型着色（Catppuccin 风格配色）。
  */
 object FileTypeIcon {
 
@@ -19,16 +19,26 @@ object FileTypeIcon {
         val ext = entry.file.extension.lowercase()
         val base = painterResource(R.drawable.ic_item_file)
         val tint: Color = when (ext) {
-            "apk", "apks", "xapk" -> Color(0xFF66BB6A)
-            "zip", "rar", "7z", "tar", "gz", "bz2", "xz" -> Color(0xFFFFB74D)
-            "jpg", "jpeg", "png", "gif", "webp", "bmp" -> Color(0xFF42A5F5)
-            "mp4", "mkv", "avi", "mov", "webm" -> Color(0xFFAB47BC)
-            "mp3", "flac", "wav", "aac", "ogg", "m4a" -> Color(0xFF26A69A)
-            "pdf" -> Color(0xFFEF5350)
-            "txt", "log", "md", "csv" -> Color(0xFF90A4AE)
-            "sh", "bash" -> Color(0xFF4EC9B0)
-            "xml", "json", "kt", "java", "c", "cpp", "h", "py", "go", "rs" -> Color(0xFF79C3FF)
-            else -> Color(0xFFB0BEC5)
+            // 安装包 — 绿色
+            "apk", "apks", "xapk" -> Color(0xFFA6E3A1)
+            // 压缩包 — 橙色
+            "zip", "rar", "7z", "tar", "gz", "bz2", "xz" -> Color(0xFFFAB387)
+            // 图片 — 天蓝
+            "jpg", "jpeg", "png", "gif", "webp", "bmp" -> Color(0xFF89DCEB)
+            // 视频 — 紫红
+            "mp4", "mkv", "avi", "mov", "webm" -> Color(0xFFCBA6F7)
+            // 音频 — 青绿
+            "mp3", "flac", "wav", "aac", "ogg", "m4a" -> Color(0xFF94E2D5)
+            // PDF — 红
+            "pdf" -> Color(0xFFF38BA8)
+            // 文本 — 灰蓝
+            "txt", "log", "md", "csv" -> Color(0xFFA6ADC8)
+            // Shell — 强调蓝
+            "sh", "bash" -> Color(0xFF89B4FA)
+            // 代码 — 亮蓝
+            "xml", "json", "kt", "java", "c", "cpp", "h", "py", "go", "rs" -> Color(0xFF74C7EC)
+            // 默认 — 暗灰
+            else -> Color(0xFF6C7086)
         }
         return base to tint
     }

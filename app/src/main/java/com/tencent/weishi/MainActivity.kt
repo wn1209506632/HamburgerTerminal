@@ -85,7 +85,16 @@ class MainActivity : ComponentActivity() {
                     ) { }
 
                     LaunchedEffect(Unit) {
-                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            // API 30+: 检查并自动引导用户授予全部文件访问权限
+                            if (!android.os.Environment.isExternalStorageManager()) {
+                                val intent = Intent(
+                                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                    Uri.parse("package:$packageName")
+                                )
+                                manageLauncher.launch(intent)
+                            }
+                        } else {
                             legacyPermLauncher.launch(buildLegacyPermissionArray())
                         }
                     }
