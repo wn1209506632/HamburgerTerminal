@@ -48,9 +48,9 @@ class AppSettings(context: Context) {
             p.edit().putString(KEY_HOME_R, v).apply()
         }
 
-    /** MT 风格默认深色；浅色为可选 */
+    /** 默认浅色主题 */
     var useDarkTheme: Boolean
-        get() = p.getBoolean(KEY_DARK, true)
+        get() = p.getBoolean(KEY_DARK, false)
         set(v) {
             p.edit().putBoolean(KEY_DARK, v).apply()
         }

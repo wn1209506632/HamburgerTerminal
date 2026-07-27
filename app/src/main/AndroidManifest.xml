@@ -14,6 +14,9 @@
         </intent>
     </queries>
 
+    <!-- 安装 APK 权限（非 Root 安装回退路径） -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <!-- Termux 外调执行：需在系统设置 → 应用 → 本应用 → 权限 → 其他权限 中授予 -->
     <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
 

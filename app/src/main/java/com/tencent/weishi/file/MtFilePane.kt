@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -41,9 +42,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -66,6 +69,28 @@ import com.tencent.weishi.ui.theme.MtTextPrimary
 import com.tencent.weishi.ui.theme.MtTextSecondary
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.sqrt
+
+/**
+ * 左滑选中手势配置
+ *
+ * 阈值设计思路：
+ * - [SWIPE_THRESHOLD_PX] 远大于系统 touchSlop（~8dp），防止纵向滚动时微小水平抖动误触发
+ * - [ANGLE_THRESHOLD_COS] 要求手势方向与纯水平夹角 < ~25°，纵向滚动中的斜向漂移不会触发
+ */
+private object SwipeToSelectConfig {
+    /** 左滑触发选中的最小水平距离 (dp) — 约为系统 touchSlop 的 4 倍 */
+    const val SWIPE_THRESHOLD_DP = 48f
+
+    /** 选中锁定偏移量 (dp) — 行左滑到此位置后保持 */
+    const val SELECTED_OFFSET_DP = 80f
+
+    /**
+     * 角度阈值的 cos 值：手势方向与纯水平方向的夹角必须小于 arccos(此值) ≈ 25°
+     * 即 |dy/dx| < tan(25°) ≈ 0.47，确保纵向滚动不被误判为左滑
+     */
+    const val ANGLE_THRESHOLD_COS = 0.906f  // cos(25°)
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -75,6 +100,7 @@ internal fun FilePane(
     currentDir: File,
     items: List<ListedItem>,
     listLoading: Boolean = false,
+    listState: LazyListState,
     darkTheme: Boolean,
     paneDivider: Color,
     onActivate: () -> Unit,
@@ -119,7 +145,6 @@ internal fun FilePane(
         }
     }
 
-    val listState = rememberLazyListState()
     var browseZip by remember { mutableStateOf<File?>(null) }
 
     LaunchedEffect(currentDir.absolutePath) {
@@ -243,58 +268,140 @@ internal fun FilePane(
                         selected -> accentCol.copy(alpha = if (darkTheme) 0.18f else 0.15f)
                         else -> Color.Transparent
                     }
-                    
+
+                    // 左滑跟手动画
+                    var dragOffsetX by remember { mutableStateOf(0f) }
+                    var swipeTarget by remember { mutableStateOf(0f) }
+                    var isDragging by remember { mutableStateOf(false) }
+                    val swipeThresholdPx = with(LocalDensity.current) { SwipeToSelectConfig.SWIPE_THRESHOLD_DP.dp.toPx() }
+                    val selectedOffsetPx = with(LocalDensity.current) { SwipeToSelectConfig.SELECTED_OFFSET_DP.dp.toPx() }
+                    val fallbackRowStridePx = with(LocalDensity.current) { 60.dp.toPx() }
+
+                    // 释放后由 Compose 驱动的弹性动画
+                    val animatedSwipe by animateFloatAsState(
+                        targetValue = swipeTarget,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                            stiffness = Spring.StiffnessLow
+                        ),
+                        label = "swipeOffset"
+                    )
+                    // 拖拽时直接跟手，释放后用动画值
+                    val offsetX = if (isDragging) dragOffsetX else animatedSwipe
+
+                    // 选中指示器透明度
+                    val indicatorAlpha = remember(offsetX) {
+                        (abs(offsetX) / swipeThresholdPx).coerceIn(0f, 1f) * 0.6f
+                    }
+
+                    // 选中状态变化时强制归位（防止残留偏移）
+                    LaunchedEffect(selected) {
+                        swipeTarget = 0f
+                        dragOffsetX = 0f
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .animateItem(
+                                fadeInSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+                                fadeOutSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+                                placementSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)
+                            )
+                            .background(
+                                color = if (selected) accentCol.copy(alpha = if (darkTheme) 0.18f else 0.15f) else Color.Transparent,
+                                shape = RoundedCornerShape(8.dp)
+                            )
+                    ) {
+                        // 选中指示器：左滑时在右侧露出
+                        if (offsetX < -4f) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .padding(end = 16.dp)
+                                    .alpha(indicatorAlpha)
+                            ) {
+                                Text(
+                                    text = "\u2713",
+                                    color = accentCol,
+                                    fontSize = 20.sp
+                                )
+                            }
+                        }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .alpha(animatedAlpha)
                             .scale(animatedScale)
-                            .animateItem(
-                                fadeInSpec = spring(
-                                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                                    stiffness = Spring.StiffnessMedium
-                                ),
-                                fadeOutSpec = spring(
-                                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                                    stiffness = Spring.StiffnessMedium
-                                ),
-                                placementSpec = spring(
-                                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                                    stiffness = Spring.StiffnessMedium
-                                )
-                            )
+                            .graphicsLayer { translationX = offsetX }
                             .background(
                                 color = backgroundColor,
                                 shape = RoundedCornerShape(8.dp)
                             )
                             .pointerInput(paneIndex, rowIndex) {
+                                val slop = viewConfiguration.touchSlop
                                 awaitEachGesture {
                                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                    val downPos = down.position
+                                    isPressed = true
+                                    isDragging = false
                                     var committed = false
+                                    var released = false
+                                    val anchorIndex = rowIndex
+
+                                    // 估算行高（用于连续多选时计算手指所在行）
+                                    val rowStride = run {
+                                        val vis = listState.layoutInfo.visibleItemsInfo
+                                        if (vis.size >= 2) {
+                                            (vis.last().offset - vis.first().offset).toFloat() / (vis.size - 1)
+                                        } else {
+                                            fallbackRowStridePx
+                                        }
+                                    }
+
                                     while (true) {
                                         val event = awaitPointerEvent(pass = PointerEventPass.Initial)
                                         val change = event.changes.firstOrNull() ?: break
-                                        if (!change.pressed) break
-                                        val dx = change.position.x - downPos.x
-                                        val dy = change.position.y - downPos.y
-                                        if (!committed) {
-                                            if (abs(dx) > viewConfiguration.touchSlop && abs(dx) > abs(dy)) {
-                                                if (dx < -viewConfiguration.touchSlop) {
-                                                    // 左滑 → 选中该项，进入多选模式
-                                                    committed = true
-                                                    onActivate()
-                                                    vm.toggleSelect(paneIndex, entry.file)
-                                                    change.consume()
-                                                } else {
-                                                    // 右滑 → 不处理，交给系统
-                                                    break
-                                                }
+                                        if (!change.pressed) { released = true; break }
+
+                                        val dx = change.position.x - down.position.x
+                                        val dy = change.position.y - down.position.y
+                                        val absDx = abs(dx)
+                                        val absDy = abs(dy)
+                                        val distance = sqrt(dx * dx + dy * dy)
+
+                                        if (!committed && distance > slop * 2f) {
+                                            val cosAngle = if (distance > 0f) absDx / distance else 0f
+                                            if (cosAngle >= SwipeToSelectConfig.ANGLE_THRESHOLD_COS && dx < -swipeThresholdPx) {
+                                                committed = true
+                                                isDragging = true
+                                                onActivate()
+                                                vm.toggleSelect(paneIndex, entry.file)
+                                                dragOffsetX = dx
+                                                change.consume()
+                                                continue
+                                            } else if (cosAngle < SwipeToSelectConfig.ANGLE_THRESHOLD_COS && absDy > slop) {
+                                                break
                                             }
-                                        } else {
+                                        }
+
+                                        if (committed) {
+                                            isDragging = true
+                                            dragOffsetX = dx
                                             change.consume()
+
+                                            // ── 连续滑动多选：上下滑动选中路径范围内全部条目 ──
+                                            if (absDy > slop && rowStride > 0f) {
+                                                val rowsMoved = (dy / rowStride).toInt()
+                                                val targetIndex = (anchorIndex + rowsMoved)
+                                                    .coerceIn(0, displayedItems.size - 1)
+                                                vm.selectRange(paneIndex, displayedItems, anchorIndex, targetIndex)
+                                            }
                                         }
                                     }
+
+                                    isPressed = false
+                                    isDragging = false
+                                    swipeTarget = 0f
                                 }
                             }
                             .combinedClickable(
@@ -614,6 +721,7 @@ internal fun FilePane(
                         }
                     }
                     HorizontalDivider(color = rowDivider, thickness = 0.5.dp)
+                    } // close Box wrapper
                 }
             }
             }

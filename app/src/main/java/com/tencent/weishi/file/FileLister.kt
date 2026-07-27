@@ -6,6 +6,9 @@ import com.tencent.weishi.root.RootShell
 import com.tencent.weishi.root.SuResolver
 import com.tencent.weishi.util.AppExecutors
 import com.tencent.weishi.util.AppLog
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.File
 import java.util.Locale
 
@@ -154,6 +157,47 @@ object FileLister {
         }
     }
     
+    /**
+     * 流式加载目录（推荐用于 Compose）
+     *
+     * 发射策略：
+     * 1. 若缓存有效，立即发射缓存数据（< 1ms，UI 瞬间有内容）
+     * 2. 若缓存过期或 mtime 变化，后台加载后发射最新数据
+     * 3. Flow 被取消时（如用户快速切走目录），自动中断后台扫描
+     *
+     * @return 发射 1~2 次的 Flow：第一次为缓存（可能过期），第二次为最新数据
+     */
+    fun listSortedFlow(dir: File, settings: AppSettings): Flow<List<ListedItem>> = flow {
+        val path = dir.absolutePath
+        val cached = dirCache.get(path)
+
+        // 1. 缓存有效 → 立即发射（UI 瞬间有内容）
+        if (cached != null && isCacheValid(cached)) {
+            emit(applyFiltersAndSort(cached.items, settings))
+
+            // mtime 未变 → 缓存就是最新的，无需再加载
+            if (cached.mtimeHash == getDirMtimeHash(path)) {
+                preloadAdjacentDirs(dir, settings)
+                return@flow
+            }
+        }
+
+        // 2. 挂起等待后台加载完成（支持协程取消 → 用户快速切走时自动中断）
+        val list = suspendCancellableCoroutine<List<ListedItem>> { cont ->
+            listSortedAsync(
+                dir = dir,
+                settings = settings,
+                onCached = { /* 缓存已在上方发射，此处忽略 */ },
+                onComplete = { result ->
+                    if (cont.isActive) cont.resume(result) { }
+                }
+            )
+        }
+
+        emit(list)
+        preloadAdjacentDirs(dir, settings)
+    }
+
     /**
      * 预加载相邻目录（MT 高端玩法）
      * - 上一级目录

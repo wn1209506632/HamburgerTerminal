@@ -14,8 +14,8 @@ android {
         applicationId "com.tencent.weishi"
         minSdk 26
         targetSdk 36
-        versionCode 7
-        versionName "2.5"
+        versionCode 9
+        versionName "2.7"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         // 真机几乎均为 arm64；仅打包该 ABI 可明显减小 APK（x86 模拟器需 -PallEmbeddedAbis）

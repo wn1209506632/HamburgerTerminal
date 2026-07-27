@@ -29,6 +29,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -95,11 +97,14 @@ import com.tencent.weishi.ui.theme.MtTextPrimary
 import com.tencent.weishi.ui.theme.MtTextSecondary
 import com.tencent.weishi.ui.theme.MtTopBar
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, kotlinx.coroutines.FlowPreview::class)
 @Composable
 fun DualPaneFileScreen(
     vm: DualPaneViewModel,
@@ -115,6 +120,9 @@ fun DualPaneFileScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
+
+    // ── 文件变化监听 ──
+    val fileWatcher = remember { FileWatcher(scope) }
 
     val barBg = if (darkTheme) MtTopBar.copy(alpha = 0.88f) else MtLightTopBar.copy(alpha = 0.88f)
     val bottomBarBg = if (darkTheme) MtTopBar.copy(alpha = 0.85f) else MtLightSurface.copy(alpha = 0.85f)
@@ -159,6 +167,28 @@ fun DualPaneFileScreen(
     
     // 文件夹缓存：路径 -> (文件列表, 缓存时间戳)
     val fileCache = remember { mutableMapOf<String, Pair<List<ListedItem>, Long>>() }
+
+    // FileChangeBus → 自动刷新（GUI 操作、终端命令、FileObserver 统一触发）
+    LaunchedEffect(vm.leftDir.absolutePath, vm.rightDir.absolutePath) {
+        FileChangeBus.events
+            .debounce(300L)
+            .distinctUntilChanged { old, new -> old.path == new.path }
+            .collectLatest {
+                FileLister.clearCacheForDir(vm.leftDir)
+                FileLister.clearCacheForDir(vm.rightDir)
+                fileCache.clear()
+                tick++
+            }
+    }
+
+    // FileWatcher 生命周期：随目录变化重启
+    LaunchedEffect(vm.leftDir.absolutePath, vm.rightDir.absolutePath) {
+        fileWatcher.stopWatching()
+        fileWatcher.startWatching(vm.leftDir)
+        if (vm.rightDir.absolutePath != vm.leftDir.absolutePath) {
+            fileWatcher.startWatching(vm.rightDir)
+        }
+    }
 
     fun refresh() {
         FileLister.clearCacheForDir(vm.leftDir)
@@ -218,101 +248,39 @@ fun DualPaneFileScreen(
         }
     }
 
-    // 左栏文件加载 - 优化版
+    // 左栏文件加载 - 流式加载（缓存优先 + 后台刷新）
     LaunchedEffect(
         vm.leftDir.absolutePath,
         tick,
-        vm.refreshTrigger,  // 监听 ViewModel 的刷新触发器
+        vm.refreshTrigger,
         settings.showHidden,
         settings.sortMode,
         settings.sortAscending,
         settings.nameFilter
     ) {
-        cleanCache() // 清理过期缓存
-        
-        val cacheKey = "${vm.leftDir.absolutePath}|${settings.showHidden}|${settings.sortMode}|${settings.sortAscending}|${settings.nameFilter}"
-        
-        // tick 变化时强制清除当前目录缓存
-        if (tick > 0) {
-            fileCache.remove(cacheKey)
-        }
-        
-        val cached = fileCache[cacheKey]
-        val now = System.currentTimeMillis()
-        
-        // 检查缓存是否有效
-        if (cached != null && (now - cached.second) < CACHE_DURATION_MS) {
-            leftFiles = cached.first
+        cleanCache()
+        leftLoading = true
+        FileLister.listSortedFlow(vm.leftDir, settings).collectLatest { files ->
+            leftFiles = files
             leftLoading = false
-        } else {
-            // 立即显示加载状态，不阻塞UI
-            leftLoading = true
-            
-            // 异步加载
-            withContext(Dispatchers.IO) {
-                try {
-                    val files = FileLister.listSorted(vm.leftDir, settings)
-                    withContext(Dispatchers.Main) {
-                        leftFiles = files
-                        leftLoading = false
-                        fileCache[cacheKey] = Pair(files, System.currentTimeMillis())
-                    }
-                } catch (e: Exception) {
-                    withContext(Dispatchers.Main) {
-                        leftFiles = emptyList()
-                        leftLoading = false
-                    }
-                }
-            }
         }
     }
 
-    // 右栏文件加载 - 优化版
+    // 右栏文件加载 - 流式加载（缓存优先 + 后台刷新）
     LaunchedEffect(
         vm.rightDir.absolutePath,
         tick,
-        vm.refreshTrigger,  // 监听 ViewModel 的刷新触发器
+        vm.refreshTrigger,
         settings.showHidden,
         settings.sortMode,
         settings.sortAscending,
         settings.nameFilter
     ) {
-        cleanCache() // 清理过期缓存
-        
-        val cacheKey = "${vm.rightDir.absolutePath}|${settings.showHidden}|${settings.sortMode}|${settings.sortAscending}|${settings.nameFilter}"
-        
-        // tick 变化时强制清除当前目录缓存
-        if (tick > 0) {
-            fileCache.remove(cacheKey)
-        }
-        
-        val cached = fileCache[cacheKey]
-        val now = System.currentTimeMillis()
-        
-        // 检查缓存是否有效
-        if (cached != null && (now - cached.second) < CACHE_DURATION_MS) {
-            rightFiles = cached.first
+        cleanCache()
+        rightLoading = true
+        FileLister.listSortedFlow(vm.rightDir, settings).collectLatest { files ->
+            rightFiles = files
             rightLoading = false
-        } else {
-            // 立即显示加载状态，不阻塞UI
-            rightLoading = true
-            
-            // 异步加载
-            withContext(Dispatchers.IO) {
-                try {
-                    val files = FileLister.listSorted(vm.rightDir, settings)
-                    withContext(Dispatchers.Main) {
-                        rightFiles = files
-                        rightLoading = false
-                        fileCache[cacheKey] = Pair(files, System.currentTimeMillis())
-                    }
-                } catch (e: Exception) {
-                    withContext(Dispatchers.Main) {
-                        rightFiles = emptyList()
-                        rightLoading = false
-                    }
-                }
-            }
         }
     }
 
@@ -558,6 +526,8 @@ fun DualPaneFileScreen(
                     .fillMaxSize()
                     .background(paneBg)
             ) {
+            val leftListState = rememberLazyListState()
+            val rightListState = rememberLazyListState()
             Row(
                 modifier = Modifier
                     .weight(1f)
@@ -571,6 +541,7 @@ fun DualPaneFileScreen(
                         currentDir = vm.leftDir,
                         items = leftFiles,
                         listLoading = leftLoading,
+                        listState = leftListState,
                         darkTheme = darkTheme,
                         paneDivider = paneDivider,
                         onActivate = { vm.selectPane(0) },
@@ -603,6 +574,7 @@ fun DualPaneFileScreen(
                         currentDir = vm.rightDir,
                         items = rightFiles,
                         listLoading = rightLoading,
+                        listState = rightListState,
                         darkTheme = darkTheme,
                         paneDivider = paneDivider,
                         onActivate = { vm.selectPane(1) },
@@ -637,6 +609,7 @@ fun DualPaneFileScreen(
                         currentDir = if (activePane == 0) vm.leftDir else vm.rightDir,
                         items = if (activePane == 0) leftFiles else rightFiles,
                         listLoading = if (activePane == 0) leftLoading else rightLoading,
+                        listState = if (activePane == 0) leftListState else rightListState,
                         darkTheme = darkTheme,
                         paneDivider = paneDivider,
                         onActivate = { vm.selectPane(activePane) },

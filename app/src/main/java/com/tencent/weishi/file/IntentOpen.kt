@@ -573,10 +573,47 @@ object IntentOpen {
     }
     
     /**
-     * 安装 APK 文件（仅使用 Root 权限）
+     * 安装 APK 文件（优先 Root 静默安装，失败回退到系统安装器）
      */
     private fun tryInstallApk(context: Context, file: File): Boolean {
-        return tryRootInstallApk(context, file)
+        // 优先尝试 Root 静默安装
+        if (com.tencent.weishi.root.RootShell.isAvailable()) {
+            if (tryRootInstallApk(context, file)) {
+                return true
+            }
+        }
+        // Root 不可用或安装失败 → 回退到系统安装器
+        return trySystemInstallApk(context, file)
+    }
+
+    /**
+     * 系统安装器回退：通过 FileProvider + ACTION_VIEW 触发系统包安装界面
+     * 解决非内部存储（SD 卡、OTG）上 APK 无法安装的问题
+     */
+    private fun trySystemInstallApk(context: Context, file: File): Boolean {
+        return try {
+            val uri = prepareFileUri(context, file)
+            if (uri == null) {
+                Toast.makeText(context, "无法访问 APK 文件", Toast.LENGTH_SHORT).show()
+                return false
+            }
+
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+
+            grantUriPermissionsToResolversWithDetails(context, intent, uri)
+            context.startActivity(intent)
+            true
+        } catch (e: ActivityNotFoundException) {
+            Toast.makeText(context, "未找到安装程序", Toast.LENGTH_SHORT).show()
+            false
+        } catch (e: Exception) {
+            Toast.makeText(context, "安装失败: ${e.message}", Toast.LENGTH_SHORT).show()
+            false
+        }
     }
     
     /**

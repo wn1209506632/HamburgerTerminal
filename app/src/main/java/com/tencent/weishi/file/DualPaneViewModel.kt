@@ -323,6 +323,23 @@ class DualPaneViewModel : ViewModel() {
         }
     }
 
+    /**
+     * 连续滑动多选：将选中范围替换为 [fromIndex, toIndex] 闭区间内的全部条目
+     * 与 [selectIndexRangeInclusive] 不同，此方法会清除旧选中再设置新范围
+     */
+    fun selectRange(pane: Int, displayedItems: List<ListedItem>, fromIndex: Int, toIndex: Int) {
+        if (displayedItems.isEmpty()) return
+        val a = fromIndex.coerceIn(displayedItems.indices)
+        val b = toIndex.coerceIn(displayedItems.indices)
+        val lo = minOf(a, b)
+        val hi = maxOf(a, b)
+        val files = displayedItems.subList(lo, hi + 1).map { it.file }.toSet()
+        when (pane) {
+            0 -> leftSelection = files
+            1 -> rightSelection = files
+        }
+    }
+
     fun swapPanes() {
         val t = leftDir
         leftDir = rightDir
