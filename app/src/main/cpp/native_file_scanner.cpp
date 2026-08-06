@@ -141,45 +141,39 @@ static std::string getSuCommand() {
         return g_su_command;
     }
 
-    // KernelSU：应用进程只能走 PATH 上的 `su`，不能直接 exec /data/adb/ksu/bin/su
-    std::vector<std::string> bases;
-    bases.push_back("su");
-    if (g_su_path_resolved && !g_su_path.empty() && g_su_path != "su") {
-        bases.push_back(g_su_path);
-    } else {
-        std::string detected = resolveSuPath();
-        if (!detected.empty() && detected != "su") {
-            bases.push_back(detected);
+    // Kotlin 侧已探测并同步了 su 路径 → 直接复用，不做任何 popen 子进程探测
+    if (g_su_path_resolved && !g_su_path.empty()) {
+        if (g_su_path == "su") {
+            g_su_command = "su -c";
+        } else {
+            g_su_command = g_su_path + " -c";
         }
+        g_su_command_resolved = true;
+        LOGI("Using Kotlin-provided su command: %s", g_su_command.c_str());
+        return g_su_command;
     }
 
-    for (const auto& base : bases) {
-        std::string cmd = testSuCommand(base);
-        if (cmd.empty()) continue;
-        char verify[512];
-        snprintf(verify, sizeof(verify), "%s 'id' 2>/dev/null", cmd.c_str());
-        FILE* pipe = popen(wrapSuShell(verify).c_str(), "r");
-        if (!pipe) continue;
-        char buf[256];
-        bool root = false;
-        while (fgets(buf, sizeof(buf), pipe)) {
-            if (strstr(buf, "uid=0") != nullptr) {
-                root = true;
-                break;
-            }
-        }
-        pclose(pipe);
-        if (root) {
-            g_su_command = cmd;
+    // 兜底：Kotlin 尚未同步路径时，做轻量 access() 探测（不 popen）
+    const char* candidates[] = {
+        "/sbin/su", "/data/adb/ksu/bin/su", "/data/adb/ap/bin/su",
+        "/data/adb/magisk/su", "/data/adb/magisk/magisk",
+        "/debug_ramdisk/su", "/system/bin/su", "/system/xbin/su",
+        nullptr
+    };
+    for (int i = 0; candidates[i] != nullptr; i++) {
+        if (access(candidates[i], X_OK) == 0) {
+            g_su_command = std::string(candidates[i]) + " -c";
             g_su_command_resolved = true;
-            LOGI("Using su command: %s", cmd.c_str());
+            g_su_path = candidates[i];
+            g_su_path_resolved = true;
+            LOGI("Fallback su command (access check): %s", g_su_command.c_str());
             return g_su_command;
         }
     }
 
     g_su_command = "su -c";
     g_su_command_resolved = true;
-    LOGE("Falling back to su -c (unverified)");
+    LOGE("Falling back to su -c (no Kotlin path, no access match)");
     return g_su_command;
 }
 

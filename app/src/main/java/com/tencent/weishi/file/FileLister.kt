@@ -3,7 +3,6 @@ package com.tencent.weishi.file
 import androidx.collection.LruCache
 import com.tencent.weishi.prefs.AppSettings
 import com.tencent.weishi.root.RootShell
-import com.tencent.weishi.root.SuResolver
 import com.tencent.weishi.util.AppExecutors
 import com.tencent.weishi.util.AppLog
 import kotlinx.coroutines.flow.Flow
@@ -37,9 +36,6 @@ object FileLister {
     // 缓存时效：30 秒（MT 管理器标准）
     private const val CACHE_TTL_MS = 30_000L
 
-    /** 需 root 才能完整列出的系统路径（优先 Java root，避免 native popen 无 PATH）。 */
-    private val SYSTEM_ROOT_PATHS = setOf("/", "/data", "/system", "/vendor", "/proc", "/sys")
-
     // 预加载队列（避免重复预加载）
     private val preloadingDirs = mutableSetOf<String>()
 
@@ -53,15 +49,8 @@ object FileLister {
         val path = dir.absolutePath
         if (path.isEmpty()) return false
 
-        SuResolver.ensureInitialized()
-
-        if (path == "/") {
-            return try {
-                NativeFileScanner.canAccessDirectory(path) || RootShell.isAvailable()
-            } catch (_: Exception) {
-                RootShell.isAvailable()
-            }
-        }
+        // 根目录总是可以访问，不触发 su 探测
+        if (path == "/") return true
 
         return try {
             NativeFileScanner.canAccessDirectory(path)
@@ -290,16 +279,9 @@ object FileLister {
      * 顶级优化：直接使用 C++ 层的过滤和排序，减少 Kotlin 层开销
      */
     private fun loadDirectoryFast(dir: File, settings: AppSettings): List<ListedItem> {
-        SuResolver.ensureInitialized()
         val path = dir.absolutePath
         return try {
-            if (path in SYSTEM_ROOT_PATHS && RootShell.isAvailable()) {
-                val fromRoot = mapRootEntries(dir, RootShell.listDirEntriesAsRoot(path))
-                if (fromRoot.isNotEmpty()) {
-                    return applyFiltersAndSort(fromRoot, settings)
-                }
-            }
-
+            // 1) 优先 native C++ 扫描（最快，不触发 su 探测）
             val nativeEntries = NativeFileScanner.scanDirectoryFiltered(
                 path = path,
                 showHidden = settings.showHidden,
@@ -320,6 +302,7 @@ object FileLister {
                 }
             }
 
+            // 2) Native 失败 → 回退 root shell 列目录
             val rootEntries = com.tencent.weishi.root.RootShell.listDirEntriesAsRoot(path)
             if (rootEntries.isNotEmpty()) {
                 val items = rootEntries.map { e ->
@@ -344,14 +327,9 @@ object FileLister {
      * 快速加载目录（无过滤排序）- 用于缓存
      */
     private fun loadDirectoryFast(dir: File): List<ListedItem> {
-        SuResolver.ensureInitialized()
         val path = dir.absolutePath
         return try {
-            if (path in SYSTEM_ROOT_PATHS && RootShell.isAvailable()) {
-                val fromRoot = mapRootEntries(dir, RootShell.listDirEntriesAsRoot(path))
-                if (fromRoot.isNotEmpty()) return fromRoot
-            }
-
+            // 1) 优先 native C++ 扫描
             val nativeEntries = NativeFileScanner.scanDirectory(path)
             if (!nativeEntries.isNullOrEmpty()) {
                 return nativeEntries.map { e ->
@@ -365,6 +343,7 @@ object FileLister {
                 }
             }
 
+            // 2) Native 失败 → 回退 root shell
             val rootEntries = com.tencent.weishi.root.RootShell.listDirEntriesAsRoot(path)
             if (rootEntries.isNotEmpty()) {
                 return rootEntries.map { e ->
@@ -384,20 +363,6 @@ object FileLister {
         }
     }
     
-    private fun mapRootEntries(
-        dir: File,
-        rootEntries: List<RootShell.RootedDirEntry>
-    ): List<ListedItem> =
-        rootEntries.map { e ->
-            ListedItem(
-                file = File(dir, e.name),
-                isDirectory = e.isDirectory,
-                sizeBytes = e.sizeBytes,
-                modifiedMs = e.mtimeMs,
-                permissionDisplay = e.permissionOctal
-            )
-        }
-
     /**
      * 应用过滤和排序
      */

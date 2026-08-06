@@ -118,9 +118,15 @@ object RootShell {
 
     fun isAvailable(): Boolean {
         cachedAvailable?.let { return it }
+        // SP 缓存快速路径：非 root 设备直接返回 false，不产生任何子进程
+        val cached = SuResolver.isRootedCached()
+        if (cached != null) {
+            cachedAvailable = cached
+            return cached
+        }
         SuResolver.ensureInitialized()
         val ok = try {
-            val r = execSuRaw("id", timeoutMs = 12_000)
+            val r = execSuRaw("id", timeoutMs = 1_500)
             r.exitCode == 0 && r.stdout.contains("uid=0")
         } catch (_: Exception) {
             false

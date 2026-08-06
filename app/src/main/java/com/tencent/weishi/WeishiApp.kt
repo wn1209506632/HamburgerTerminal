@@ -12,8 +12,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
- * Application：轻量初始化 su 路径探测。
- * Termux 解压和 Root Shell 预热延迟到首次使用时执行，加快冷启动。
+ * Application：仅绑定 SP 配置 + 后台预加载 native so 库。
+ * su 探测完全懒加载：只在首次需要 root 时触发，冷启动零子进程。
  */
 class WeishiApp : Application() {
 
@@ -21,12 +21,12 @@ class WeishiApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        SuResolver.bind(AppSettings(this))
-        // 延迟重初始化：只在后台做轻量 su 路径探测，
-        // termux 解压和 root shell 预热推迟到首次打开终端时执行，显著加快冷启动
+        SuResolver.bind(AppSettings(this), this)
+        // 后台预加载 native so 库（不阻塞主线程、不触发 su 探测）
         appScope.launch(Dispatchers.IO) {
             try {
-                SuResolver.ensureInitialized()
+                // 触发 NativeFileScanner 的 static init { System.loadLibrary(...) }
+                com.tencent.weishi.file.NativeFileScanner.isAvailable()
             } catch (_: Exception) {
             }
         }

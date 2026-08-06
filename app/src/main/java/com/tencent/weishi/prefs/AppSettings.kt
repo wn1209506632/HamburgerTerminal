@@ -156,6 +156,43 @@ class AppSettings(context: Context) {
         customSuPath = null
     }
 
+    // ── su 自动探测结果缓存（避免非 root 设备每次冷启动都跑子进程探测） ──
+
+    /** 自动探测到的 su 展示路径（null = 无缓存） */
+    var suCachePath: String?
+        get() = p.getString(KEY_SU_CACHE_PATH, null)
+        set(v) { p.edit().putString(KEY_SU_CACHE_PATH, v).apply() }
+
+    /** 自动探测到的 su 执行体 */
+    var suCacheExec: String?
+        get() = p.getString(KEY_SU_CACHE_EXEC, null)
+        set(v) { p.edit().putString(KEY_SU_CACHE_EXEC, v).apply() }
+
+    /** 上次探测是否找到可用 root */
+    var suCacheRooted: Boolean
+        get() = p.getBoolean(KEY_SU_CACHE_ROOTED, false)
+        set(v) { p.edit().putBoolean(KEY_SU_CACHE_ROOTED, v).apply() }
+
+    /** 探测完成时间戳 (ms) */
+    var suCacheTime: Long
+        get() = p.getLong(KEY_SU_CACHE_TIME, 0L)
+        set(v) { p.edit().putLong(KEY_SU_CACHE_TIME, v).apply() }
+
+    /** 探测时的 app versionCode（用于版本升级后使缓存失效） */
+    var suCacheVersion: Int
+        get() = p.getInt(KEY_SU_CACHE_VERSION, 0)
+        set(v) { p.edit().putInt(KEY_SU_CACHE_VERSION, v).apply() }
+
+    fun clearSuCache() {
+        p.edit()
+            .remove(KEY_SU_CACHE_PATH)
+            .remove(KEY_SU_CACHE_EXEC)
+            .remove(KEY_SU_CACHE_ROOTED)
+            .remove(KEY_SU_CACHE_TIME)
+            .remove(KEY_SU_CACHE_VERSION)
+            .apply()
+    }
+
     companion object {
         private const val PREFS = "dual_file_settings"
         private const val KEY_HIDDEN = "show_hidden"
@@ -170,6 +207,11 @@ class AppSettings(context: Context) {
         private const val KEY_RECENT = "recent_paths"
         private const val KEY_CUSTOM_SU = "custom_su_path"
         private const val KEY_CUSTOM_SU_ENABLED = "custom_su_enabled"
+        private const val KEY_SU_CACHE_PATH = "su_cache_path"
+        private const val KEY_SU_CACHE_EXEC = "su_cache_exec"
+        private const val KEY_SU_CACHE_ROOTED = "su_cache_rooted"
+        private const val KEY_SU_CACHE_TIME = "su_cache_time"
+        private const val KEY_SU_CACHE_VERSION = "su_cache_version"
         private const val RECENT_SEP = "\u001e"
     }
 }

@@ -20,6 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -46,6 +47,11 @@ class MainActivity : ComponentActivity() {
     private val externalPathState = mutableStateOf<Pair<String?, Boolean>?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // 官方 SplashScreen API：必须在 super.onCreate 之前调用
+        val splashScreen = installSplashScreen()
+        val splashReady = mutableStateOf(false)
+        splashScreen.setKeepOnScreenCondition { !splashReady.value }
+
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         
@@ -76,6 +82,13 @@ class MainActivity : ComponentActivity() {
                     val vm: DualPaneViewModel = viewModel()
                     val terminalPrefs = remember { TerminalPreferences(applicationContext) }
 
+                    // 首帧渲染完成 → 关闭 splash
+                    var firstFrameDone by remember { mutableStateOf(false) }
+                    LaunchedEffect(Unit) {
+                        firstFrameDone = true
+                        splashReady.value = true
+                    }
+
                     val legacyPermLauncher = rememberLauncherForActivityResult(
                         ActivityResultContracts.RequestMultiplePermissions()
                     ) { }
@@ -84,7 +97,9 @@ class MainActivity : ComponentActivity() {
                         ActivityResultContracts.StartActivityForResult()
                     ) { }
 
-                    LaunchedEffect(Unit) {
+                    // 权限请求延迟到首帧渲染完成后，避免 splash 期间跳设置页导致 App 切后台
+                    LaunchedEffect(firstFrameDone) {
+                        if (!firstFrameDone) return@LaunchedEffect
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                             // API 30+: 检查并自动引导用户授予全部文件访问权限
                             if (!android.os.Environment.isExternalStorageManager()) {

@@ -47,14 +47,53 @@ object SuResolver {
     @Volatile
     private var appSettings: AppSettings? = null
 
+    @Volatile
+    private var appContext: android.content.Context? = null
+
     /** 在 Application 启动时绑定，用于读取/保存默认 su 路径。 */
-    fun bind(settings: AppSettings) {
+    fun bind(settings: AppSettings, context: android.content.Context? = null) {
         appSettings = settings
+        appContext = context ?: try {
+            // 反射获取 Application 实例（避免直接引用隐藏 API AppGlobals）
+            val cls = Class.forName("android.app.ActivityThread")
+            val method = cls.getMethod("currentApplication")
+            method.invoke(null) as? android.content.Context
+        } catch (_: Exception) { null }
     }
 
     fun hasPersistedCustomPath(): Boolean = appSettings?.useCustomSuPath == true
 
     fun persistedCustomPath(): String? = appSettings?.customSuPath
+
+    /**
+     * 快速同步检查：从 SP 缓存读取 root 状态，**不产生任何子进程**。
+     * 返回 null 表示无缓存（需要调用 ensureInitialized 做真正探测）。
+     */
+    fun isRootedCached(): Boolean? {
+        val s = appSettings ?: return null
+        val ver = try {
+            val ctx = appContext ?: return null
+            ctx.packageManager.getPackageInfo(ctx.packageName, 0)?.let {
+                @Suppress("DEPRECATION")
+                it.longVersionCode.toInt()
+            }
+        } catch (_: Exception) { null }
+        // 缓存存在且版本匹配 → 直接返回
+        if (s.suCacheTime > 0L && ver != null && s.suCacheVersion == ver) {
+            return s.suCacheRooted
+        }
+        return null
+    }
+
+    /** 清除 SP 中的 su 探测缓存（手动刷新 / 设置变更时调用） */
+    fun invalidateSuCache() {
+        appSettings?.clearSuCache()
+        synchronized(initLock) {
+            initialized = false
+            cachedDisplayPath = null
+            cachedExecBinary = "su"
+        }
+    }
 
     fun ensureInitialized() {
         if (initialized) return
@@ -108,6 +147,7 @@ object SuResolver {
     }
 
     private fun detectAndCache() {
+        // 0. 自定义路径优先（不走缓存，直接验证）
         val saved = appSettings?.customSuPath?.takeIf { appSettings?.useCustomSuPath == true }
         if (!saved.isNullOrBlank()) {
             val exec = quickExecForDisplayPath(saved)
@@ -115,10 +155,52 @@ object SuResolver {
             AppLog.i(TAG, "su loaded from prefs display=$saved exec=$exec")
             return
         }
+
+        // 1. 检查 SP 持久化缓存（避免非 root 设备每次冷启动都跑子进程）
+        val settings = appSettings
+        if (settings != null) {
+            val cachePath = settings.suCachePath
+            val cacheExec = settings.suCacheExec
+            val cacheTime = settings.suCacheTime
+            val cacheVer = settings.suCacheVersion
+            val currentVer = try {
+                val ctx = appContext
+                ctx?.packageManager?.getPackageInfo(ctx.packageName, 0)?.let {
+                    @Suppress("DEPRECATION")
+                    it.longVersionCode.toInt()
+                }
+            } catch (_: Exception) { null }
+
+            if (cacheTime > 0L && cachePath != null && cacheExec != null
+                && currentVer != null && cacheVer == currentVer
+            ) {
+                applyCachedPath(cachePath, cacheExec)
+                AppLog.i(TAG, "su from SP cache display=$cachePath exec=$cacheExec rooted=${settings.suCacheRooted}")
+                return
+            }
+        }
+
+        // 2. 无缓存 → 真正执行探测（短超时，快速失败）
         val display = detectDisplayPath()
         val exec = resolveExecBinary(display)
         applyCachedPath(display, exec)
-        AppLog.i(TAG, "su auto display=$display exec=$exec")
+
+        // 3. 探测结果写入 SP 缓存
+        val rooted = display != "su" || exec != "su"
+        settings?.suCachePath = display
+        settings?.suCacheExec = exec
+        settings?.suCacheRooted = rooted
+        settings?.suCacheTime = System.currentTimeMillis()
+        val ver = try {
+            val ctx = appContext
+            ctx?.packageManager?.getPackageInfo(ctx.packageName, 0)?.let {
+                @Suppress("DEPRECATION")
+                it.longVersionCode.toInt()
+            } ?: 0
+        } catch (_: Exception) { 0 }
+        if (ver > 0) settings?.suCacheVersion = ver
+
+        AppLog.i(TAG, "su detected & cached display=$display exec=$exec rooted=$rooted")
     }
 
     private fun applyCachedPath(display: String, exec: String) {
@@ -211,7 +293,7 @@ object SuResolver {
             arrayOf("su", "-mm", "-c", script),
             arrayOf("su", "--mount-master", "-c", script)
         )) {
-            val r = execCollect(prefix, timeoutMs = 4_000)
+            val r = execCollect(prefix, timeoutMs = 500)
             if (r != null && r.exitCode == 0 && r.stdout.isNotBlank()) {
                 return r.stdout
             }
@@ -220,7 +302,7 @@ object SuResolver {
     }
 
     private fun probeDirectArgv(argv: Array<String>): Boolean {
-        val r = execCollect(argv, timeoutMs = 2_500) ?: return false
+        val r = execCollect(argv, timeoutMs = 500) ?: return false
         return r.exitCode == 0 && r.stdout.contains("uid=0")
     }
 

@@ -30,19 +30,20 @@ object NativeFileScanner {
 
     /**
      * 延迟初始化 su（首次扫描前调用一次即可）
+     * 不再调用 testSuAvailable()（C++ 独立 popen 探测），改为将 Kotlin 侧
+     * SuResolver 已探测的结果通过 JNI 同步给 C++，消除双重探测。
      */
     private fun ensureSuInitialized() {
         if (suInitialized) return
         try {
             suInitialized = true
             com.tencent.weishi.root.SuResolver.ensureInitialized()
-            val suAvailable = testSuAvailable()
-            val suPath = getCurrentSuPath()
-            if (suAvailable) {
-                AppLog.i(TAG, "ROOT available, exec su: $suPath display=${com.tencent.weishi.root.SuResolver.displaySuPath()}")
-            } else {
-                AppLog.w(TAG, "ROOT not available or su test failed")
+            // 将 Kotlin 侧探测到的 su 执行路径同步给 C++ 层
+            val execBinary = com.tencent.weishi.root.SuResolver.execSuBinary()
+            if (execBinary != "su") {
+                setCustomSuPathNative(execBinary)
             }
+            AppLog.i(TAG, "su synced to native: exec=$execBinary display=${com.tencent.weishi.root.SuResolver.displaySuPath()}")
         } catch (e: Exception) {
             AppLog.e(TAG, "Failed to initialize su", e)
         }
