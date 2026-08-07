@@ -102,6 +102,10 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.awaitCancellation
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, kotlinx.coroutines.FlowPreview::class)
@@ -222,6 +226,23 @@ fun DualPaneFileScreen(
     LaunchedEffect(Unit) {
         vm.refreshRootsIfNeeded()
         vm.applySavedHomeOnLaunch(settings)
+    }
+
+    // 前台自动刷新：app 从后台恢复时刷新两栏目录（跳过首次 ON_RESUME，初始加载已覆盖）
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner) {
+        var firstResume = true
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                if (firstResume) {
+                    firstResume = false
+                } else {
+                    refresh()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        try { awaitCancellation() } finally { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(vm.leftDir.absolutePath) {
@@ -671,7 +692,8 @@ fun DualPaneFileScreen(
             files = files,
             targetDir = vm.currentDir(vm.activePane),
             onDismiss = { compressDialogFiles = null },
-            onSuccess = { refresh() }
+            onSuccess = { refresh() },
+            onRequestStorageAccess = onRequestStorageAccess
         )
     }
 
@@ -680,7 +702,8 @@ fun DualPaneFileScreen(
             zipFile = zipFile,
             currentDir = vm.currentDir(vm.activePane),
             onDismiss = { extractDialogFile = null },
-            onSuccess = { refresh() }
+            onSuccess = { refresh() },
+            onRequestStorageAccess = onRequestStorageAccess
         )
     }
 

@@ -5,6 +5,8 @@ import com.tencent.weishi.util.AppLog
 import com.tencent.weishi.util.ShellEscape
 import java.io.BufferedReader
 import java.io.File
+import java.io.IOException
+import java.io.InputStream
 import java.io.InputStreamReader
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
@@ -22,7 +24,18 @@ object RootShell {
     private const val DEFAULT_LIST_TIMEOUT_MS = 60_000L
     private const val SU_PROBE_TIMEOUT_MS = 1_500L
 
+    /** Root 解压二进制在设备上的部署路径。 */
+    const val ROOT_UNZIP_PATH = "/data/local/tmp/ht_unzip"
+
     private var cachedAvailable: Boolean? = null
+
+    /** Root 类型缓存：magisk / kernelsu / apatch / unknown。 */
+    @Volatile
+    private var cachedRootType: String? = null
+
+    /** 可用的 unzip 二进制路径缓存（系统 toybox unzip 或部署的内置二进制）。 */
+    @Volatile
+    private var cachedUnzipBin: String? = null
 
     /** `su -c` 单次命令用前缀（KSU 上常仅需普通 `su`）。 */
     @Volatile
@@ -250,6 +263,220 @@ object RootShell {
         val p = shellSingleQuote(path)
         val r = execSuRaw("mkdir -p $p", timeoutMs = 30_000)
         return r.exitCode == 0
+    }
+
+    // ======================== Root 解压二进制管理 ========================
+
+    /**
+     * 检测 Root 方案类型：magisk / kernelsu / apatch / unknown。
+     * 用于决定 SELinux 策略注入使用 magiskpolicy 还是 supolicy。
+     */
+    fun detectRootType(): String {
+        cachedRootType?.let { return it }
+        val r1 = execSuRaw("[ -f /data/adb/magisk/magiskpolicy ] && echo magisk", 3_000)
+        if (r1.stdout.trim() == "magisk") { cachedRootType = "magisk"; return "magisk" }
+        val r2 = execSuRaw("[ -f /data/adb/ksu/bin/supolicy ] && echo kernelsu", 3_000)
+        if (r2.stdout.trim() == "kernelsu") { cachedRootType = "kernelsu"; return "kernelsu" }
+        val r3 = execSuRaw("[ -f /data/adb/apatch/supolicy ] && echo apatch", 3_000)
+        if (r3.stdout.trim() == "apatch") { cachedRootType = "apatch"; return "apatch" }
+        cachedRootType = "unknown"
+        return "unknown"
+    }
+
+    /**
+     * 查找可用的 unzip 二进制路径。
+     * 优先使用已部署的内置二进制（/data/local/tmp/ht_unzip），
+     * 其次检测系统 toybox unzip（Android 8+ 基本都有）。
+     */
+    fun findUnzipBinary(): String? {
+        cachedUnzipBin?.let { return it }
+        // 1) 已部署的内置二进制
+        val r1 = execSuRaw("[ -x $ROOT_UNZIP_PATH ] && echo ok", 3_000)
+        if (r1.stdout.trim() == "ok") { cachedUnzipBin = ROOT_UNZIP_PATH; return ROOT_UNZIP_PATH }
+        // 2) 系统 unzip（toybox/mksh）
+        val r2 = execSuRaw("command -v unzip 2>/dev/null", 3_000)
+        val sysUnzip = r2.stdout.trim()
+        if (sysUnzip.isNotEmpty()) {
+            // 验证能实际运行
+            val r3 = execSuRaw("$sysUnzip -v 2>&1 | head -1", 5_000)
+            if (r3.exitCode == 0) {
+                cachedUnzipBin = sysUnzip
+                AppLog.i(TAG, "Found system unzip: $sysUnzip")
+                return sysUnzip
+            }
+        }
+        AppLog.w(TAG, "No unzip binary found (neither bundled nor system)")
+        return null
+    }
+
+    /**
+     * 从 APK assets 复制解压二进制到 /data/local/tmp/ 并 chmod 755。
+     * assets 中需存在 root_binaries/unzip（静态编译的 arm64/x86_64 二进制）。
+     * @return true 表示部署成功或已有可用二进制。
+     */
+    fun prepareRootBin(context: android.content.Context): Boolean {
+        if (!isAvailable()) return false
+        // 已部署且可用？
+        val check = execSuRaw("[ -x $ROOT_UNZIP_PATH ] && $ROOT_UNZIP_PATH -v 2>&1 | head -1", 5_000)
+        if (check.exitCode == 0) return true
+        // /data/local/tmp 可写？
+        val tmpCheck = execSuRaw("test -w /data/local/tmp && echo ok", 3_000)
+        if (tmpCheck.stdout.trim() != "ok") {
+            AppLog.w(TAG, "prepareRootBin: /data/local/tmp not writable")
+            return false
+        }
+        // 从 assets 复制到 app cache，再 su cp 到 /data/local/tmp
+        return try {
+            val assetStream = context.assets.open("root_binaries/unzip")
+            val cacheBin = File(context.cacheDir, "ht_unzip_bin")
+            cacheBin.outputStream().use { out -> assetStream.use { it.copyTo(out) } }
+            val srcQ = shellSingleQuote(cacheBin.absolutePath)
+            val cpR = execSuRaw("cp $srcQ $ROOT_UNZIP_PATH && chmod 755 $ROOT_UNZIP_PATH", 10_000)
+            runCatching { cacheBin.delete() }
+            if (cpR.exitCode == 0) {
+                cachedUnzipBin = ROOT_UNZIP_PATH
+                AppLog.i(TAG, "Deployed bundled unzip to $ROOT_UNZIP_PATH")
+                true
+            } else {
+                AppLog.w(TAG, "prepareRootBin: deploy failed: ${cpR.stdout}")
+                false
+            }
+        } catch (e: IOException) {
+            AppLog.d(TAG, "prepareRootBin: no bundled unzip in assets (expected on first run)")
+            false
+        }
+    }
+
+    /**
+     * 清理部署的临时二进制文件。App 退出时调用。
+     */
+    fun cleanupRootBin() {
+        if (!isAvailable()) return
+        execSuRaw("rm -f $ROOT_UNZIP_PATH", 5_000)
+        cachedUnzipBin = null
+    }
+
+    /**
+     * 通过管道将 InputStream 数据传递给 su 进程的标准输入。
+     * 用于 Tier4 管道流式解压：Java 读压缩包 → pipe → su 进程内 unzip 从 stdin 读取解压。
+     *
+     * @param command su -c 执行的命令（从 stdin 读取数据）
+     * @param stdin 提供给 su 进程标准输入的数据流
+     * @param timeoutMs 超时毫秒
+     */
+    fun execPipeSu(command: String, stdin: InputStream, timeoutMs: Long = 120_000): ExecResult {
+        val prefix = suRootArgv()
+        val argv = ArrayList<String>(prefix.size + 2)
+        prefix.forEach { argv.add(it) }
+        argv.add("-c")
+        argv.add(command)
+        var proc: Process? = null
+        var tOut: Thread? = null
+        var tErr: Thread? = null
+        var tIn: Thread? = null
+        return try {
+            val safeTimeout = timeoutMs.coerceIn(1_000L, 600_000L)
+            val pb = ProcessBuilder(argv)
+            pb.redirectErrorStream(false)
+            pb.environment()["PATH"] = SuResolver.rootPathEnv()
+            proc = pb.start()
+            val process = proc
+            val outBuf = StringBuilder()
+            val errBuf = StringBuilder()
+            // stdin 写入线程
+            tIn = Thread({
+                try {
+                    process.outputStream.use { os -> stdin.copyTo(os) }
+                } catch (_: Exception) {}
+            }, "rootshell-pipe-in").apply { isDaemon = true }
+            tOut = Thread({
+                try {
+                    BufferedReader(InputStreamReader(process.inputStream, StandardCharsets.UTF_8)).use { br ->
+                        var line: String?
+                        while (br.readLine().also { line = it } != null) {
+                            if (Thread.currentThread().isInterrupted) break
+                            outBuf.append(line).append('\n')
+                        }
+                    }
+                } catch (_: Exception) {}
+            }, "rootshell-pipe-out").apply { isDaemon = true }
+            tErr = Thread({
+                try {
+                    BufferedReader(InputStreamReader(process.errorStream, StandardCharsets.UTF_8)).use { br ->
+                        var line: String?
+                        while (br.readLine().also { line = it } != null) {
+                            if (Thread.currentThread().isInterrupted) break
+                            errBuf.append(line).append('\n')
+                        }
+                    }
+                } catch (_: Exception) {}
+            }, "rootshell-pipe-err").apply { isDaemon = true }
+            tIn.start()
+            tOut.start()
+            tErr.start()
+            val finished = process.waitFor(safeTimeout, TimeUnit.MILLISECONDS)
+            if (!finished) {
+                AppLog.w(TAG, "execPipeSu timeout (${safeTimeout}ms)")
+                process.destroyForcibly()
+                tIn?.interrupt(); tOut?.interrupt(); tErr?.interrupt()
+                tOut?.join(READER_JOIN_MS); tErr?.join(READER_JOIN_MS)
+                ExecResult("", "timeout", -1)
+            } else {
+                tIn?.join(READER_JOIN_MS)
+                tOut?.join(READER_JOIN_MS)
+                tErr?.join(READER_JOIN_MS)
+                ExecResult(outBuf.toString(), errBuf.toString(), process.exitValue())
+            }
+        } catch (e: Exception) {
+            AppLog.e(TAG, "execPipeSu failed", e)
+            proc?.destroyForcibly()
+            tIn?.interrupt(); tOut?.interrupt(); tErr?.interrupt()
+            ExecResult("", e.message ?: "error", -1)
+        }
+    }
+
+    /**
+     * SELinux 临时策略注入：允许 su/magisk 域写入 adb_data_file。
+     * 利用 magiskpolicy --live / supolicy --live 实时注入内存临时规则，
+     * 无需重启、不修改系统永久策略、重启后自动失效。
+     *
+     * @return true 表示注入成功（后续 su 操作可写入 /data/adb/）
+     */
+    fun injectAdbDataAllowRule(): Boolean {
+        if (!isAvailable()) return false
+        val rootType = detectRootType()
+        val policyTool = when (rootType) {
+            "magisk" -> "/data/adb/magisk/magiskpolicy"
+            "kernelsu" -> "/data/adb/ksu/bin/supolicy"
+            "apatch" -> "/data/adb/apatch/supolicy"
+            else -> {
+                // 未知 root 类型，尝试两个路径
+                val r1 = execSuRaw("[ -f /data/adb/magisk/magiskpolicy ] && echo magisk", 3_000)
+                if (r1.stdout.trim() == "magisk") "/data/adb/magisk/magiskpolicy"
+                else {
+                    val r2 = execSuRaw("[ -f /data/adb/ksu/bin/supolicy ] && echo ksu", 3_000)
+                    if (r2.stdout.trim() == "ksu") "/data/adb/ksu/bin/supolicy" else null
+                }
+            }
+        }
+        if (policyTool == null) {
+            AppLog.w(TAG, "injectAdbDataAllowRule: no policy tool found (rootType=$rootType)")
+            return false
+        }
+        val rules = "allow su adb_data_file dir { write add_name create remove_name }; " +
+            "allow su adb_data_file file { write create unlink }; " +
+            "allow magisk adb_data_file dir { write add_name create remove_name }; " +
+            "allow magisk adb_data_file file { write create unlink }"
+        val q = shellSingleQuote(rules)
+        val cmd = "$policyTool --live $q 2>&1"
+        AppLog.i(TAG, "injectAdbDataAllowRule: executing via $policyTool")
+        val r = execSuRaw(cmd, 15_000)
+        if (r.exitCode == 0) {
+            AppLog.i(TAG, "injectAdbDataAllowRule: succeeded via $policyTool")
+            return true
+        }
+        AppLog.w(TAG, "injectAdbDataAllowRule: failed (exitCode=${r.exitCode}): ${r.stdout}")
+        return false
     }
 
     data class StatResult(

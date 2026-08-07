@@ -1,201 +1,1005 @@
 package com.tencent.weishi.file
 
+import android.os.Environment
+import com.tencent.weishi.root.RootShell
 import com.tencent.weishi.util.AppLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.BufferedInputStream
-import java.io.BufferedOutputStream
 import java.io.File
-import java.io.FileInputStream
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.FileOutputStream
-import java.util.zip.ZipEntry
-import java.util.zip.ZipFile
-import java.util.zip.ZipInputStream
-import java.util.zip.ZipOutputStream
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+
+/** 保留旧名，等价于 [ArchiveEntryMeta]，ArchiveBrowserPane 等 UI 无需改动字段名。 */
+typealias ZipChildEntry = ArchiveEntryMeta
 
 /**
- * 压缩与解压缩工具类
+ * 压缩与解压缩统一入口。
+ *
+ * 路径分流策略（核心，不依赖 7z 二进制）：
+ * - 源在隔离目录（Android/data/obb）→ su cp 源到 app cache → app 读 cache 副本
+ * - 普通目标目录 → 纯 Java commons-compress，性能最优
+ * - 受限目标目录 → chmod 放开 → Java 解压；SELinux 阻断则降级 cache+su cp
+ *
+ * 彻底不依赖设备上的 7z / busybox 二进制。
  */
 object ArchiveUtils {
 
-    /** 压缩包内某一层的子项（用于预览浏览）。 */
-    data class ZipChildEntry(
-        val displayName: String,
-        /** ZIP 内完整路径，目录以 `/` 结尾。 */
-        val zipPath: String,
-        val isDirectory: Boolean,
-        val sizeBytes: Long,
-        val modifiedMs: Long
-    )
+    private const val TAG = "ArchiveUtils"
+
+    /** 纯 Java 操作符（commons-compress）。 */
+    private val javaOp = PureJavaArchiveOperator()
+
+    /** Root 二进制操作符（7z 命令行兜底）。 */
+    private val rootOp = RootBinaryArchiveOperator()
+
+    /** 按目标目录绝对路径做内存锁，防止并发解压/压缩导致 chmod 时序竞争。 */
+    private val chmodLocks = ConcurrentHashMap<String, Mutex>()
+
+    // ======================== 路径判断（核心路由） ========================
 
     /**
-     * 压缩文件或文件夹为 ZIP
-     * @param sources 要压缩的文件列表
-     * @param targetZip 目标 ZIP 文件
-     * @return 是否成功
+     * 判断目标路径是否需要启用 Root 处理。
+     *
+     * - false：App 沙箱（filesDir / cacheDir）、Download 目录 → 直接 Java commons-compress
+     * - true：第三方 Android/data、外置任意文件夹等受限目录 → 直接 root 链路
+     *
+     * 不再先尝试 Java 写入失败再降级，而是根据路径直接分流。
      */
-    suspend fun compressToZip(sources: List<File>, targetZip: File): Boolean = withContext(Dispatchers.IO) {
-        try {
-            ZipOutputStream(BufferedOutputStream(FileOutputStream(targetZip))).use { zos ->
-                for (source in sources) {
-                    if (source.isDirectory) {
-                        zipDirectory(source, source.name, zos)
-                    } else {
-                        zipFile(source, source.name, zos)
-                    }
-                }
-            }
-            true
-        } catch (e: Exception) {
-            e.printStackTrace()
-            false
-        }
-    }
+    fun needRootForWrite(path: String): Boolean {
+        val abs = File(path).absolutePath
+        val ctx = appContext()
+        val appData = ctx.filesDir.absolutePath
+        val appCache = ctx.cacheDir.absolutePath
+        val appExternal = ctx.getExternalFilesDir(null)?.absolutePath
+        val downloadDir = Environment.getExternalStoragePublicDirectory(
+            Environment.DIRECTORY_DOWNLOADS
+        ).absolutePath
 
-    private fun zipDirectory(dir: File, basePath: String, zos: ZipOutputStream) {
-        val files = dir.listFiles() ?: return
-        // 添加目录条目
-        val dirEntry = ZipEntry("$basePath/")
-        zos.putNextEntry(dirEntry)
-        zos.closeEntry()
-        
-        for (file in files) {
-            val entryPath = "$basePath/${file.name}"
-            if (file.isDirectory) {
-                zipDirectory(file, entryPath, zos)
-            } else {
-                zipFile(file, entryPath, zos)
-            }
-        }
-    }
+        if (abs.startsWith(appData) || abs.startsWith(appCache)) return false
+        if (abs.startsWith(downloadDir)) return false
+        if (appExternal != null && abs.startsWith(appExternal)) return false
 
-    private fun zipFile(file: File, entryPath: String, zos: ZipOutputStream) {
-        BufferedInputStream(FileInputStream(file)).use { bis ->
-            val entry = ZipEntry(entryPath)
-            zos.putNextEntry(entry)
-            bis.copyTo(zos, 8192)
-            zos.closeEntry()
-        }
+        // 其余全部判定需要 root（含 Android/data 第三方包、外置存储任意目录等）
+        return true
     }
 
     /**
-     * 解压 ZIP 文件（支持 Root 权限）
-     * @param zipFile ZIP 文件
-     * @param targetDir 目标目录
-     * @return 是否成功
+     * 判断路径是否属于【视图隔离目录】：第三方 Android/data / Android/obb。
+     *
+     * 普通 uid 读取会得到虚假 stat、0 字节文件流，必须 root 进程才能拿到真实信息。
+     * 本应用自己的 Android/data 不算隔离（可以正常读写）。
      */
-    suspend fun extractZip(zipFile: File, targetDir: File): Boolean = withContext(Dispatchers.IO) {
-        val all = collectAllEntryNames(zipFile)
-        if (all.isEmpty()) return@withContext false
-        extractZipEntries(zipFile, targetDir, all)
-    }
+    fun isViewIsolatedPath(path: String): Boolean {
+        val abs = File(path).absolutePath
+        val ctx = appContext()
+        // 本 app 自己的 Android/data 不隔离
+        val myExternal = ctx.getExternalFilesDir(null)?.absolutePath
+        if (myExternal != null && abs.startsWith(myExternal)) return false
 
-    /** 列出 ZIP 内指定前缀下的直接子项（用于压缩包预览）。 */
-    suspend fun listZipChildren(zipFile: File, prefix: String = ""): List<ZipChildEntry> =
-        withContext(Dispatchers.IO) {
-            listZipChildrenBlocking(zipFile, prefix)
-        }
+        // 匹配 /storage/emulated/0/Android/data/、/sdcard/Android/data/、
+        // /storage/*/Android/data/ 等多种路径形式
+        val hasAndroidData = abs.contains("/Android/data/") || abs.contains("/Android/obb/")
+        if (!hasAndroidData) return false
 
-    private fun listZipChildrenBlocking(zipFile: File, prefix: String): List<ZipChildEntry> {
-        if (!zipFile.exists() || !zipFile.canRead()) return emptyList()
-        val normPrefix = normalizeZipPrefix(prefix)
-        val children = linkedMapOf<String, ZipChildEntry>()
-        try {
-            ZipFile(zipFile).use { zf ->
-                val entries = zf.entries()
-                while (entries.hasMoreElements()) {
-                    val entry = entries.nextElement()
-                    val name = entry.name.replace('\\', '/')
-                    if (normPrefix.isNotEmpty() && !name.startsWith(normPrefix)) continue
-                    val relative = if (normPrefix.isEmpty()) name else name.removePrefix(normPrefix)
-                    if (relative.isEmpty()) continue
-                    val slash = relative.indexOf('/')
-                    if (slash < 0) {
-                        if (!children.containsKey(relative)) {
-                            children[relative] = ZipChildEntry(
-                                displayName = relative,
-                                zipPath = normPrefix + relative,
-                                isDirectory = false,
-                                sizeBytes = entry.size.coerceAtLeast(0L),
-                                modifiedMs = entry.time.coerceAtLeast(0L)
-                            )
-                        }
-                    } else {
-                        val dirSeg = relative.substring(0, slash + 1)
-                        if (!children.containsKey(dirSeg)) {
-                            children[dirSeg] = ZipChildEntry(
-                                displayName = dirSeg.removeSuffix("/"),
-                                zipPath = normPrefix + dirSeg,
-                                isDirectory = true,
-                                sizeBytes = 0L,
-                                modifiedMs = entry.time.coerceAtLeast(0L)
-                            )
-                        }
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            AppLog.e("ArchiveUtils", "listZipChildren failed", e)
-            return emptyList()
-        }
-        return children.values.sortedWith(
-            compareBy<ZipChildEntry> { !it.isDirectory }
-                .thenBy { it.displayName.lowercase() }
-        )
+        return abs.contains("/storage/") || abs.contains("/sdcard/")
     }
 
     /**
-     * 解压 ZIP 内指定条目（文件或整个目录树）。
-     * @param selectionPaths ZIP 内路径，目录应以 `/` 结尾。
+     * 判断路径是否属于 SELinux 高度受限目录（如 /data/adb/）。
+     *
+     * 这些目录的 SELinux context 为 adb_data_file / magisk_file 等，
+     * 即使 chmod 777 + su cp 也会被 SELinux 拦截，需要专用的四层降级链路。
      */
+    fun isAdbRestrictedPath(path: String): Boolean {
+        val abs = File(path).absolutePath
+        return abs.startsWith("/data/adb/") || abs.startsWith("/data/adb")
+            || abs.contains("/data/adb/")
+    }
+
+    /** 获取应用 Context。 */
+    private fun appContext(): android.content.Context {
+        val cls = Class.forName("android.app.ActivityThread")
+        val method = cls.getMethod("currentApplication")
+        return method.invoke(null) as android.content.Context
+    }
+
+    // ======================== 格式检测 ========================
+
+    /** 检测文件的归档格式。 */
+    fun detectFormat(file: File): ArchiveFormat = ArchiveFormat.detect(file)
+
+    /**
+     * 判断文件是否为可处理的归档。
+     * 扩展到所有已知格式（zip/jar/apk/7z/rar/tar/gz/bz2/xz/zst 及其组合）。
+     */
+    fun isArchive(file: File): Boolean = detectFormat(file).isKnown()
+
+    /**
+     * 判断文件是否需要 Root 才能处理（RAR / 加密 7z）。
+     * UI 可据此显示友好提示。
+     */
+    fun needsRootForFormat(file: File): Boolean {
+        val fmt = detectFormat(file)
+        if (fmt.requiresRootBinary()) return true
+        if (fmt == ArchiveFormat.SEVEN_Z && ArchiveFormat.isEncrypted7z(file)) return true
+        return false
+    }
+
+    // ======================== 浏览（列出子项） ========================
+
+    /**
+     * 列出归档内指定前缀下的直接子项（通用版，支持所有格式）。
+     */
+    suspend fun listArchiveChildren(
+        archive: File, prefix: String = ""
+    ): List<ArchiveEntryMeta> = withContext(Dispatchers.IO) {
+        val format = detectFormat(archive)
+        if (!format.isKnown()) return@withContext emptyList()
+
+        // 源在隔离目录：app 普通 uid 打不开 ZipFile/SevenZFile，必须 root 7z l 列出
+        if (isViewIsolatedPath(archive.absolutePath)) {
+            if (RootShell.isAvailable()) {
+                return@withContext rootOp.listChildren(archive, prefix, format)
+            }
+            return@withContext emptyList()
+        }
+
+        if (format.isJavaReadable()) {
+            javaOp.listChildren(archive, prefix, format)
+        } else if (RootShell.isAvailable()) {
+            rootOp.listChildren(archive, prefix, format)
+        } else {
+            emptyList()
+        }
+    }
+
+    /**
+     * 保留旧 API 名：列出 ZIP 内子项。现在内部支持所有格式。
+     */
+    suspend fun listZipChildren(archive: File, prefix: String = ""): List<ZipChildEntry> =
+        listArchiveChildren(archive, prefix)
+
+    // ======================== 操作符选择 ========================
+
+    private fun operatorFor(format: ArchiveFormat, file: File? = null): ArchiveOperator {
+        return when {
+            file != null && isViewIsolatedPath(file.absolutePath) -> rootOp
+            format == ArchiveFormat.RAR -> rootOp
+            format == ArchiveFormat.SEVEN_Z && file != null && ArchiveFormat.isEncrypted7z(file) -> rootOp
+            else -> javaOp
+        }
+    }
+
+    // ======================== 解压 ========================
+
+    /**
+     * 全量解压（通用版，支持所有格式）。
+     *
+     * 路径分流：
+     * - 源在隔离目录 → su cp 到 cache → Java 解压
+     * - 普通目标 → 直接 Java commons-compress
+     * - 受限目标 → chmod 放开 → Java 解压；失败则降级 cache+su cp
+     */
+    suspend fun extractArchive(
+        archive: File, targetDir: File,
+        onProgress: ((Long, Long) -> Unit)? = null
+    ): Boolean = withContext(Dispatchers.IO) {
+        val format = detectFormat(archive)
+        if (!format.isKnown()) return@withContext false
+
+        // ★★ 最高优先级：目标在 /data/adb 等 SELinux 高度受限目录 → 四层专用链路
+        if (isAdbRestrictedPath(targetDir.absolutePath)) {
+            return@withContext extractToAdbRestricted(
+                archive, targetDir, format, onProgress, false, emptyList()
+            )
+        }
+
+        // ★ 源文件在隔离目录：app 进程打不开源压缩包，源侧必须 root 处理
+        if (isViewIsolatedPath(archive.absolutePath)) {
+            return@withContext extractFromIsolatedSource(archive, targetDir, format, onProgress, false)
+        }
+
+        if (needRootForWrite(targetDir.absolutePath)) {
+            // 受限目标目录：走 root-chmod 主路径
+            return@withContext stagedExtractRootChmod(archive, targetDir, format, onProgress, false)
+        }
+
+        // 普通目录：直接 Java
+        if (format.isJavaReadable()) {
+            val result = javaOp.extractAll(archive, targetDir, format, onProgress)
+            if (result.isSuccess) return@withContext true
+            AppLog.w(TAG, "Java extractAll failed: ${result.exceptionOrNull()?.message}")
+        }
+        false
+    }
+
+    /** 保留旧 API 名：解压 ZIP。现在内部支持所有格式。 */
+    suspend fun extractZip(zipFile: File, targetDir: File): Boolean =
+        extractArchive(zipFile, targetDir)
+
+    /**
+     * 解压归档内指定条目（通用版）。
+     * @param selectionPaths 归档内路径，目录以 `/` 结尾。
+     */
+    suspend fun extractArchiveEntries(
+        archive: File, targetDir: File, selectionPaths: Collection<String>,
+        onProgress: ((Long, Long) -> Unit)? = null
+    ): Boolean = withContext(Dispatchers.IO) {
+        val format = detectFormat(archive)
+        if (!format.isKnown()) return@withContext false
+
+        // ★★ 最高优先级：目标在 /data/adb 等 SELinux 高度受限目录 → 四层专用链路
+        if (isAdbRestrictedPath(targetDir.absolutePath)) {
+            return@withContext extractToAdbRestricted(
+                archive, targetDir, format, onProgress, true, selectionPaths
+            )
+        }
+
+        // ★ 源文件在隔离目录
+        if (isViewIsolatedPath(archive.absolutePath)) {
+            return@withContext extractFromIsolatedSource(
+                archive, targetDir, format, onProgress, true, selectionPaths
+            )
+        }
+
+        if (needRootForWrite(targetDir.absolutePath)) {
+            return@withContext stagedExtractRootChmod(
+                archive, targetDir, format, onProgress, true, selectionPaths
+            )
+        }
+
+        if (format.isJavaReadable()) {
+            val result = javaOp.extractEntries(archive, targetDir, selectionPaths, format, onProgress)
+            if (result.isSuccess) return@withContext true
+            AppLog.w(TAG, "Java extractEntries failed: ${result.exceptionOrNull()?.message}")
+        }
+        false
+    }
+
+    /** 保留旧 API 名：解压 ZIP 内指定条目。 */
     suspend fun extractZipEntries(
-        zipFile: File,
-        targetDir: File,
+        zipFile: File, targetDir: File, selectionPaths: Collection<String>
+    ): Boolean = extractArchiveEntries(zipFile, targetDir, selectionPaths)
+
+    // ======================== Root-chmod 主解压链路 ========================
+
+    /**
+     * Root 主解压链路：chmod 放开目录 + App 进程 commons-compress 解压。
+     *
+     * 所有 IO 在 App 进程，只使用 root 做 stat/chmod/mkdir，不做文件拷贝、不做解压。
+     * 这是最高性能路径。
+     *
+     * SELinux 阻断或 Java 解压失败时降级到 cache+su cp 方案。
+     */
+    private suspend fun stagedExtractRootChmod(
+        archive: File, targetDir: File, format: ArchiveFormat,
+        onProgress: ((Long, Long) -> Unit)?,
+        entriesOnly: Boolean,
+        selectionPaths: Collection<String> = emptyList()
+    ): Boolean = withContext(Dispatchers.IO) {
+        val absPath = targetDir.absolutePath
+        val lock = chmodLocks.computeIfAbsent(absPath) { Mutex() }
+
+        try {
+            lock.withLock {
+                doChmodExtract(archive, targetDir, format, onProgress, entriesOnly, selectionPaths)
+            }
+        } finally {
+            chmodLocks.remove(absPath)
+        }
+    }
+
+    /** chmod 方案核心逻辑（在锁内执行）。 */
+    private suspend fun doChmodExtract(
+        archive: File, targetDir: File, format: ArchiveFormat,
+        onProgress: ((Long, Long) -> Unit)?,
+        entriesOnly: Boolean,
+        selectionPaths: Collection<String>
+    ): Boolean {
+        val absPath = targetDir.absolutePath
+        var origMode: String? = null
+        var dirCreatedByUs = false
+
+        try {
+            // 1) root 处理目标目录：不存在则创建，存在则读取原始权限
+            if (!targetDir.exists()) {
+                if (!RootShell.mkdir(absPath)) {
+                    throw RootExecuteException("Failed to create target directory: $absPath")
+                }
+                dirCreatedByUs = true
+            } else {
+                origMode = readDirModeAsRoot(absPath)
+                AppLog.d(TAG, "Chmod: original mode for $absPath = $origMode")
+            }
+
+            // 2) root chmod 777 放开 DAC 权限
+            val q = RootShell.shellSingleQuote(absPath)
+            val chmodResult = RootShell.execSu("chmod 777 $q 2>&1", 10_000L)
+            if (chmodResult.exitCode != 0) {
+                throw RootExecuteException("chmod 777 failed: exitCode=${chmodResult.exitCode}")
+            }
+
+            // 3) 探针检测：确认 App 进程真正可写（SELinux 拦截会在这里暴露）
+            if (!probeDirWritable(targetDir)) {
+                AppLog.w(TAG, "Chmod: probe failed after chmod 777 → SELinux blocking, fallback to cache+su cp")
+                restoreMode(absPath, origMode, dirCreatedByUs)
+                return extractViaCacheAndRootCopy(archive, targetDir, format, onProgress, entriesOnly, selectionPaths)
+            }
+
+            // 4) App 进程直接 Java 解压，全部 IO 在 App 进程，性能最优
+            val javaResult = if (entriesOnly) {
+                javaOp.extractEntries(archive, targetDir, selectionPaths, format, onProgress)
+            } else {
+                javaOp.extractAll(archive, targetDir, format, onProgress)
+            }
+
+            if (javaResult.isSuccess) {
+                AppLog.i(TAG, "Chmod extraction succeeded for $absPath")
+                return true
+            }
+
+            // Java 解压失败（非权限原因），降级 cache+su cp
+            AppLog.w(TAG, "Chmod: Java extract failed (${javaResult.exceptionOrNull()?.message}), fallback to cache+su cp")
+            return extractViaCacheAndRootCopy(archive, targetDir, format, onProgress, entriesOnly, selectionPaths)
+
+        } catch (e: Exception) {
+            AppLog.e(TAG, "Chmod: unexpected error during Java extract, fallback to cache+su cp", e)
+            restoreMode(absPath, origMode, dirCreatedByUs)
+            return extractViaCacheAndRootCopy(archive, targetDir, format, onProgress, entriesOnly, selectionPaths)
+        } finally {
+            // 5) 恢复原始权限（仅在 Java 解压路径内提前 return 时执行；
+            //    若已走 fallback 分支，restoreMode 已在 catch/probe 分支中调用）
+            restoreMode(absPath, origMode, dirCreatedByUs)
+        }
+    }
+
+    /** 恢复目录原始权限。 */
+    private fun restoreMode(absPath: String, origMode: String?, dirCreatedByUs: Boolean) {
+        runCatching {
+            if (dirCreatedByUs) {
+                AppLog.d(TAG, "Chmod: dir created by us, skip restore for $absPath")
+            } else if (!origMode.isNullOrBlank()) {
+                val q = RootShell.shellSingleQuote(absPath)
+                val r = RootShell.execSu("chmod $origMode $q 2>&1", 10_000L)
+                if (r.exitCode != 0) {
+                    AppLog.w(TAG, "Chmod: restore mode $origMode failed for $absPath: ${r.stdout}")
+                } else {
+                    AppLog.d(TAG, "Chmod: restored mode $origMode for $absPath")
+                }
+            }
+        }
+    }
+
+    /**
+     * 用 root 读取目录的 octal 权限模式。
+     * 兼容不同 Android 版本的 stat/toybox 语法差异。
+     */
+    private fun readDirModeAsRoot(path: String): String? {
+        val q = RootShell.shellSingleQuote(path)
+        // 尝试 GNU stat 格式
+        val r1 = RootShell.execSu("stat -c '%a' $q 2>/dev/null", 10_000L)
+        if (r1.exitCode == 0) {
+            val mode = r1.stdout.trim()
+            if (mode.matches(Regex("\\d{3,4}"))) return mode
+        }
+        // 尝试 busybox stat
+        val r2 = RootShell.execSu("busybox stat -c '%a' $q 2>/dev/null", 10_000L)
+        if (r2.exitCode == 0) {
+            val mode = r2.stdout.trim()
+            if (mode.matches(Regex("\\d{3,4}"))) return mode
+        }
+        // 兜底：解析 ls -ld 输出
+        val r3 = RootShell.execSu("ls -ld $q 2>/dev/null", 10_000L)
+        if (r3.exitCode == 0) {
+            val permStr = r3.stdout.trim().split("\\s+".toRegex()).firstOrNull() ?: ""
+            if (permStr.length >= 10) {
+                val chars = permStr.substring(1, 10)
+                val owner = modeFromChars(chars[0], chars[1], chars[2])
+                val group = modeFromChars(chars[3], chars[4], chars[5])
+                val other = modeFromChars(chars[6], chars[7], chars[8])
+                return "$owner$group$other"
+            }
+        }
+        AppLog.w(TAG, "Chmod: could not read mode for $path, defaulting to 755")
+        return "755"
+    }
+
+    /** 将 rwx 字符转为 0-7 数字。 */
+    private fun modeFromChars(r: Char, w: Char, x: Char): Int {
+        var v = 0
+        if (r == 'r') v += 4
+        if (w == 'w') v += 2
+        if (x == 'x' || x == 's' || x == 't') v += 1
+        return v
+    }
+
+    /**
+     * 探针探测：在目标目录创建临时文件验证 App 进程是否可写。
+     * 返回 true = 可写；false = 被 SELinux 或其他 MAC 拦截。
+     */
+    private fun probeDirWritable(dir: File): Boolean {
+        val probeFile = File(dir, ".perm_probe_${System.nanoTime()}.tmp")
+        return try {
+            FileOutputStream(probeFile).use { fos -> fos.write(0); fos.flush() }
+            true
+        } catch (_: Exception) {
+            false
+        } finally {
+            runCatching { probeFile.delete() }
+        }
+    }
+
+    // ======================== 降级：root 7z 二进制兜底 ========================
+
+    /**
+     * 已废弃：不再依赖设备上的 7z 二进制。直接返回 false，让调用方走 cache+su cp 降级。
+     */
+    private suspend fun extractByRoot7z(
+        archive: File, targetDir: File, format: ArchiveFormat
+    ): Boolean = withContext(Dispatchers.IO) {
+        AppLog.d(TAG, "extractByRoot7z disabled (no 7z binary dependency), skipping")
+        return@withContext false
+    }
+
+    // ======================== SELinux-aware root 操作 ========================
+
+    /**
+     * SELinux-aware root mkdir：先尝试正常 su mkdir，失败则临时 setenforce 0 再试。
+     * 用于 /data/adb/ 等 SELinux 上下文受限目录。
+     */
+    private fun suMkdir(path: String): Boolean {
+        val q = RootShell.shellSingleQuote(path)
+        if (RootShell.execSu("mkdir -p $q 2>&1", 10_000L).exitCode == 0) return true
+        AppLog.w(TAG, "suMkdir: normal mkdir failed for $path, trying with setenforce 0")
+        val r = RootShell.execSu(
+            "setenforce 0 && mkdir -p $q 2>&1; rc=\$?; setenforce 1; exit \$rc", 15_000L)
+        return r.exitCode == 0
+    }
+
+    /**
+     * SELinux-aware root cp：先尝试正常 su cp，失败则临时 setenforce 0 再试。
+     * 用于向 /data/adb/ 等 SELinux 受限目录写入文件。
+     * 调用方负责拼接完整 cp 命令（含 -d -p -R 等参数）。
+     */
+    private fun suCopyWithSeLinuxFallback(cpCmd: String): RootShell.ExecResult {
+        val r = RootShell.execSu(cpCmd, 120_000L)
+        if (r.exitCode == 0) return r
+        AppLog.w(TAG, "su cp failed (exitCode=${r.exitCode}), retrying with setenforce 0")
+        val r2 = RootShell.execSu(
+            "setenforce 0 && $cpCmd; rc=\$?; setenforce 1; exit \$rc", 120_000L)
+        if (r2.exitCode == 0) {
+            AppLog.i(TAG, "su cp succeeded after setenforce 0")
+        } else {
+            AppLog.e(TAG, "su cp still failed after setenforce 0 (exitCode=${r2.exitCode}): ${r2.stdout}")
+        }
+        return r2
+    }
+
+    /** 用 root rm -rf 清理目录/文件（Java delete 无法删除 root 拥有的文件）。 */
+    private fun suRm(path: String) {
+        val q = RootShell.shellSingleQuote(path)
+        RootShell.execSu("rm -rf $q 2>&1", 15_000L)
+    }
+
+    // ======================== /data/adb 四层专用解压链路 ========================
+
+    /**
+     * /data/adb 等 SELinux 高度受限目录的专用解压链路。
+     *
+     * 四层递进降级（全兼容 Magisk/KernelSU/APatch，不依赖系统预装 unzip）：
+     * - Tier1：su 进程内直接调用 unzip 解压到目标（su 域权限高于 app 域）
+     * - Tier2：SELinux 临时策略注入（magiskpolicy/supolicy --live）+ 重试 Tier1
+     * - Tier3：setenforce 0 临时宽容模式 + 重试 Tier1
+     * - Tier4：管道流式解压（Java stdin → su 进程 unzip 从 stdin 读取写入目标）
+     *
+     * 核心思路：让 su 进程（而非 app 进程）执行全部写入操作，
+     * su 域（u:r:su:s0 / u:r:magisk:s0）对 adb_data_file 有比 app 域更大的操作空间。
+     */
+    private suspend fun extractToAdbRestricted(
+        archive: File, targetDir: File, format: ArchiveFormat,
+        onProgress: ((Long, Long) -> Unit)?,
+        entriesOnly: Boolean,
         selectionPaths: Collection<String>
     ): Boolean = withContext(Dispatchers.IO) {
-        val names = expandSelectionToEntryNames(zipFile, selectionPaths)
-        if (names.isEmpty()) return@withContext false
-        val standard = tryExtractSelectedStandard(zipFile, targetDir, names)
-        if (standard) return@withContext true
-        AppLog.w("ArchiveUtils", "Selective standard extraction failed, trying root...")
-        tryExtractSelectedWithRoot(zipFile, targetDir, selectionPaths)
+        if (!RootShell.isAvailable()) {
+            AppLog.e(TAG, "AdbRestricted: root not available")
+            return@withContext false
+        }
+        // 仅支持 ZIP 格式（系统 unzip / 内置二进制只处理 ZIP；.jar .apk 也属于 ZIP）
+        if (format != ArchiveFormat.ZIP) {
+            AppLog.e(TAG, "AdbRestricted: format $format not supported by su unzip, falling back to cache+cp")
+            return@withContext extractViaCacheAndRootCopy(
+                archive, targetDir, format, onProgress, entriesOnly, selectionPaths
+            )
+        }
+
+        val ctx = appContext()
+        val targetPath = targetDir.absolutePath
+        val targetQ = RootShell.shellSingleQuote(targetPath)
+
+        // ★ 源文件可能在隔离目录（Android/data/obb），需先 su cp 到可访问位置
+        val accessibleArchive: File
+        val archiveNeedsCleanup: Boolean
+        if (isViewIsolatedPath(archive.absolutePath)) {
+            val cacheTmp = copyIsolatedSourceToCache(archive) ?: return@withContext false
+            accessibleArchive = cacheTmp
+            archiveNeedsCleanup = true
+        } else {
+            accessibleArchive = archive
+            archiveNeedsCleanup = false
+        }
+
+        // 如果源不在 su 可直接读取的位置（如 /sdcard/ 某些设备 su 也受限），
+        // 先 su cp 到 /data/local/tmp/
+        val workArchive: File
+        val workNeedsCleanup: Boolean
+        val dataLocalTmp = java.io.File("/data/local/tmp/",
+            "ht_extract_${System.nanoTime()}_${accessibleArchive.name}")
+        val tmpQ = RootShell.shellSingleQuote(dataLocalTmp.absolutePath)
+        val srcQ = RootShell.shellSingleQuote(accessibleArchive.absolutePath)
+        val cpToTmp = RootShell.execSu("cp $srcQ $tmpQ 2>&1", 60_000L)
+        if (cpToTmp.exitCode == 0) {
+            workArchive = dataLocalTmp
+            workNeedsCleanup = true
+        } else {
+            AppLog.w(TAG, "AdbRestricted: su cp to /data/local/tmp failed, using original path")
+            workArchive = accessibleArchive
+            workNeedsCleanup = false
+        }
+        val workQ = RootShell.shellSingleQuote(workArchive.absolutePath)
+
+        try {
+            // 查找可用 unzip 二进制
+            val unzipBin = RootShell.findUnzipBinary()
+            if (unzipBin == null) {
+                // 尝试部署内置二进制
+                RootShell.prepareRootBin(ctx)
+            }
+            val bin = RootShell.findUnzipBinary()
+            if (bin == null) {
+                AppLog.e(TAG, "AdbRestricted: no unzip binary available at all")
+                return@withContext false
+            }
+            val binQ = RootShell.shellSingleQuote(bin)
+
+            // 构造 unzip 命令（全量 or 指定条目）
+            val unzipCmd = if (entriesOnly && selectionPaths.isNotEmpty()) {
+                // 写入文件列表到临时文件，用 unzip -l @listfile 方式
+                val listFile = java.io.File("/data/local/tmp/",
+                    "ht_list_${System.nanoTime()}.txt")
+                val listQ = RootShell.shellSingleQuote(listFile.absolutePath)
+                // 通过 su 写入列表文件
+                val pathsContent = selectionPaths.joinToString("\n")
+                val writeListCmd = "printf '%s' '${pathsContent.replace("'", "'\\''")}' > $listQ"
+                RootShell.execSu(writeListCmd, 5_000L)
+                "mkdir -p $targetQ && cd $targetQ && $binQ -o $workQ -l @${listQ} 2>&1; " +
+                    "rc=\$?; rm -f $listQ; exit \$rc"
+            } else {
+                "mkdir -p $targetQ && $binQ -o $workQ -d $targetQ 2>&1"
+            }
+
+            // ═══ Tier1：su 进程内直接解压 ═══
+            AppLog.i(TAG, "AdbRestricted Tier1: su unzip direct to $targetPath")
+            val tier1 = RootShell.execSu(unzipCmd, 120_000L)
+            if (tier1.exitCode == 0) {
+                AppLog.i(TAG, "AdbRestricted Tier1 succeeded")
+                return@withContext true
+            }
+            AppLog.w(TAG, "AdbRestricted Tier1 failed (exitCode=${tier1.exitCode}): ${tier1.stdout}")
+
+            // ═══ Tier2：SELinux 策略注入 + 重试 ═══
+            AppLog.i(TAG, "AdbRestricted Tier2: inject SELinux policy + retry")
+            if (RootShell.injectAdbDataAllowRule()) {
+                val tier2 = RootShell.execSu(unzipCmd, 120_000L)
+                if (tier2.exitCode == 0) {
+                    AppLog.i(TAG, "AdbRestricted Tier2 succeeded (after policy injection)")
+                    return@withContext true
+                }
+                AppLog.w(TAG, "AdbRestricted Tier2 failed (exitCode=${tier2.exitCode}): ${tier2.stdout}")
+            } else {
+                AppLog.w(TAG, "AdbRestricted Tier2: policy injection not available")
+            }
+
+            // ═══ Tier3：setenforce 0 临时宽容 + 重试 ═══
+            AppLog.i(TAG, "AdbRestricted Tier3: setenforce 0 + retry")
+            val tier3Cmd = "orig_enforce=\$(getenforce 2>/dev/null); " +
+                "setenforce 0 2>/dev/null; " +
+                "$unzipCmd; " +
+                "rc=\$?; " +
+                "if [ -n \"\$orig_enforce\" ]; then setenforce \$orig_enforce 2>/dev/null; fi; " +
+                "exit \$rc"
+            val tier3 = RootShell.execSu(tier3Cmd, 120_000L)
+            if (tier3.exitCode == 0) {
+                AppLog.i(TAG, "AdbRestricted Tier3 succeeded (after setenforce 0)")
+                return@withContext true
+            }
+            AppLog.w(TAG, "AdbRestricted Tier3 failed (exitCode=${tier3.exitCode}): ${tier3.stdout}")
+
+            // ═══ Tier4：管道流式解压（Java stdin → su unzip stdin） ═══
+            AppLog.i(TAG, "AdbRestricted Tier4: pipe streaming Java→su unzip")
+            try {
+                val pipeCmd = "mkdir -p $targetQ && $binQ -o - -d $targetQ 2>&1"
+                val tier4 = RootShell.execPipeSu(pipeCmd, workArchive.inputStream(), 180_000L)
+                if (tier4.exitCode == 0) {
+                    AppLog.i(TAG, "AdbRestricted Tier4 succeeded (pipe streaming)")
+                    return@withContext true
+                }
+                AppLog.w(TAG, "AdbRestricted Tier4 failed (exitCode=${tier4.exitCode}): ${tier4.stdout}")
+            } catch (e: Exception) {
+                AppLog.e(TAG, "AdbRestricted Tier4 exception", e)
+            }
+
+            // 四层全部失败，降级到原有 cache+su cp（虽然大概率也失败，但不损失什么）
+            AppLog.e(TAG, "AdbRestricted: all 4 tiers failed, last resort: cache+su cp")
+            extractViaCacheAndRootCopy(archive, targetDir, format, onProgress, entriesOnly, selectionPaths)
+        } finally {
+            if (workNeedsCleanup) suRm(dataLocalTmp.absolutePath)
+            if (archiveNeedsCleanup) suRm(accessibleArchive.absolutePath)
+        }
+    }
+
+    // ======================== 降级：cache + root cp 兜底 ========================
+
+    /**
+     * 最终降级方案：Java 解压到 app cache 临时目录 → su cp -d -p -R 复制到目标。
+     * 不依赖设备上有 7z 二进制，只要 root 可用就能工作。
+     * 适用于 chmod 方案被 SELinux 阻断且设备无 7z 二进制的场景。
+     *
+     * 注意：
+     * - 不使用 cp -a（toybox 不支持），显式展开为 -d -p -R
+     * - SELinux 可能阻止 su 进程读取 app 私有 cache 目录，需先探针检测
+     */
+    private suspend fun extractViaCacheAndRootCopy(
+        archive: File, targetDir: File, format: ArchiveFormat,
+        onProgress: ((Long, Long) -> Unit)?,
+        entriesOnly: Boolean,
+        selectionPaths: Collection<String>
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!RootShell.isAvailable()) {
+            AppLog.e(TAG, "Cache+cp fallback: root not available")
+            return@withContext false
+        }
+        if (!format.isJavaReadable()) {
+            AppLog.e(TAG, "Cache+cp fallback: format not Java-readable ($format)")
+            return@withContext false
+        }
+
+        val ctx = appContext()
+        val tempDir = File(ctx.cacheDir, "extract_${System.nanoTime()}")
+        if (!tempDir.mkdir()) {
+            AppLog.e(TAG, "Cache+cp fallback: failed to create temp dir")
+            return@withContext false
+        }
+
+        try {
+            // 1) Java 解压到 cache（app 沙箱必定可写）
+            val javaResult = try {
+                if (entriesOnly) {
+                    javaOp.extractEntries(archive, tempDir, selectionPaths, format, onProgress)
+                } else {
+                    javaOp.extractAll(archive, tempDir, format, onProgress)
+                }
+            } catch (e: Exception) {
+                AppLog.e(TAG, "Cache+cp fallback: Java extract threw exception: ${e.message}")
+                return@withContext false
+            }
+
+            if (!javaResult.isSuccess) {
+                AppLog.w(TAG, "Cache+cp fallback: Java extract to cache failed: ${javaResult.exceptionOrNull()?.message}")
+                return@withContext false
+            }
+
+            // 2) SELinux 探针：su 进程能否读取 app cache 目录？
+            val probeFile = File(tempDir, ".su_probe")
+            probeFile.writeText("probe")
+            val probeQ = RootShell.shellSingleQuote(probeFile.absolutePath)
+            val probeResult = RootShell.execSu("cat $probeQ 2>&1", 10_000L)
+            if (probeResult.exitCode != 0 || probeResult.stdout.trim() != "probe") {
+                AppLog.e(TAG, "Cache+cp fallback: SELinux blocks su from reading app cache " +
+                        "(exitCode=${probeResult.exitCode}, stdout=${probeResult.stdout.trim()})")
+                // 降级：su cp 压缩包到 /data/local/tmp/（root 可读），从那里 Java 解压
+                val dataLocalTmp = File("/data/local/tmp/",
+                    "extract_${System.nanoTime()}_${archive.name}")
+                val archiveQ = RootShell.shellSingleQuote(archive.absolutePath)
+                val dstQ2 = RootShell.shellSingleQuote(dataLocalTmp.absolutePath)
+                val cpResult2 = RootShell.execSu("cp $archiveQ $dstQ2 2>&1", 60_000L)
+                if (cpResult2.exitCode != 0 || !dataLocalTmp.exists() || dataLocalTmp.length() <= 0) {
+                    AppLog.e(TAG, "Cache+cp fallback: su cp to /data/local/tmp also failed: ${cpResult2.stdout}")
+                    return@withContext false
+                }
+                AppLog.i(TAG, "Cache+cp fallback: archive copied to /data/local/tmp: ${dataLocalTmp.absolutePath}")
+                try {
+                    if (!targetDir.exists()) {
+                        if (!suMkdir(targetDir.absolutePath)) return@withContext false
+                    }
+                    val javaResult2 = try {
+                        if (entriesOnly) {
+                            javaOp.extractEntries(dataLocalTmp, targetDir, selectionPaths, format, onProgress)
+                        } else {
+                            javaOp.extractAll(dataLocalTmp, targetDir, format, onProgress)
+                        }
+                    } catch (e: Exception) {
+                        AppLog.e(TAG, "Cache+cp fallback: /data/local/tmp extract threw: ${e.message}")
+                        return@withContext false
+                    }
+                    if (javaResult2.isSuccess) {
+                        AppLog.i(TAG, "Cache+cp fallback: /data/local/tmp extraction succeeded")
+                        return@withContext true
+                    }
+                    AppLog.w(TAG, "Cache+cp fallback: /data/local/tmp extraction failed: ${javaResult2.exceptionOrNull()?.message}")
+                    return@withContext false
+                } finally {
+                    RootShell.execSu("rm ${RootShell.shellSingleQuote(dataLocalTmp.absolutePath)} 2>&1", 5_000L)
+                }
+            }
+            runCatching { probeFile.delete() }
+            AppLog.d(TAG, "Cache+cp fallback: SELinux probe passed, su can read cache")
+
+            // 3) 确保目标目录存在（SELinux-aware，支持 /data/adb/ 等受限目录）
+            if (!targetDir.exists()) {
+                if (!suMkdir(targetDir.absolutePath)) {
+                    AppLog.e(TAG, "Cache+cp fallback: mkdir failed for ${targetDir.absolutePath}")
+                    return@withContext false
+                }
+            }
+
+            // 4) root cp -d -p -R 从 cache 临时目录到目标（保留权限/时间戳）
+            //    不使用 -a（toybox 不支持），显式展开：-d 保留链接、-p 保留属性、-R 递归
+            val srcQ = RootShell.shellSingleQuote(tempDir.absolutePath)
+            val dstQ = RootShell.shellSingleQuote(targetDir.absolutePath)
+            val cpCmd = "cp -d -p -R $srcQ/. $dstQ/ 2>&1"
+            AppLog.d(TAG, "Cache+cp fallback: executing su command: $cpCmd")
+            val cpResult = suCopyWithSeLinuxFallback(cpCmd)
+            if (cpResult.exitCode != 0) {
+                AppLog.e(TAG, "Cache+cp fallback: su cp failed (exitCode=${cpResult.exitCode}): ${cpResult.stdout}")
+                return@withContext false
+            }
+
+            AppLog.i(TAG, "Cache+cp fallback extraction succeeded for ${targetDir.absolutePath}")
+            true
+        } finally {
+            suRm(tempDir.absolutePath)
+        }
+    }
+
+    // ======================== 隔离源解压 ========================
+
+    /**
+     * 源归档在视图隔离目录（Android/data 第三方包、Android/obb）。
+     *
+     * App 普通 uid 无法打开源文件的真实流（VFS 层隔离欺骗，DAC 权限无法绕过），
+     * commons-compress 打开源文件读到 0 字节，直接报格式错误。
+     *
+     * 唯一可行路径（不依赖 7z 二进制）：
+     * 1) su cp 源压缩包到 app cache 临时文件（root 进程读真实文件流）
+     * 2) 验证 cache 副本大小 > 0（确认不是假数据）
+     * 3) app 读 cache 副本 → Java 解压到目标
+     */
+    private suspend fun extractFromIsolatedSource(
+        archive: File, targetDir: File, format: ArchiveFormat,
+        onProgress: ((Long, Long) -> Unit)?,
+        entriesOnly: Boolean,
+        selectionPaths: Collection<String> = emptyList()
+    ): Boolean = withContext(Dispatchers.IO) {
+        AppLog.i(TAG, "Isolated source detected: ${archive.absolutePath}")
+
+        if (!RootShell.isAvailable()) {
+            AppLog.e(TAG, "Isolated source but root not available: ${archive.absolutePath}")
+            return@withContext false
+        }
+
+        // 1) su cp 源压缩包到 app cache（root 进程绕过 app uid 隔离）
+        val cacheTmp = copyIsolatedSourceToCache(archive)
+            ?: return@withContext false
+
+        try {
+            AppLog.i(TAG, "Isolated source cache copy: ${cacheTmp.absolutePath} (${cacheTmp.length()} bytes)")
+
+            // 2) 判断目标目录是否需要 root 写入
+            val dstNeedRoot = needRootForWrite(targetDir.absolutePath)
+            AppLog.d(TAG, "Isolated source: target needRoot=$dstNeedRoot, target=${targetDir.absolutePath}")
+
+            if (dstNeedRoot) {
+                // 目标受限：走 chmod+Java 降级链（cache 副本作为源，app 可读）
+                return@withContext stagedExtractRootChmod(
+                    cacheTmp, targetDir, format, onProgress, entriesOnly, selectionPaths
+                )
+            }
+
+            // 3) 目标普通可写：直接 Java 解压 cache 副本
+            val javaResult = try {
+                if (entriesOnly) {
+                    javaOp.extractEntries(cacheTmp, targetDir, selectionPaths, format, onProgress)
+                } else {
+                    javaOp.extractAll(cacheTmp, targetDir, format, onProgress)
+                }
+            } catch (e: Exception) {
+                AppLog.e(TAG, "Isolated source Java extract threw: ${e.message}")
+                return@withContext false
+            }
+
+            if (javaResult.isSuccess) {
+                AppLog.i(TAG, "Isolated source Java extraction succeeded from cache copy")
+                return@withContext true
+            }
+
+            AppLog.e(TAG, "Isolated source Java extract failed: ${javaResult.exceptionOrNull()?.message}")
+            false
+        } finally {
+            suRm(cacheTmp.absolutePath)
+        }
     }
 
     /**
-     * 将 ZIP 内选中项解压到 [targetDir]；若 [removeFromZip] 为 true，成功后从原压缩包删除这些条目。
+     * 通过 root 将隔离目录中的源归档复制到 app cache 临时目录。
+     * 这是处理隔离源目录（Android/data/obb）的唯一路径：
+     * root 进程读取真实文件流，绕过 app uid 的 VFS 隔离。
+     * @return cache 中的临时文件副本，失败返回 null。
      */
-    suspend fun transferZipEntries(
-        zipFile: File,
-        targetDir: File,
+    private suspend fun copyIsolatedSourceToCache(archive: File): File? = withContext(Dispatchers.IO) {
+        val ctx = appContext()
+        val tmpFile = File(ctx.cacheDir, "isolated_${System.nanoTime()}_${archive.name}")
+        val srcQ = RootShell.shellSingleQuote(archive.absolutePath)
+        val dstQ = RootShell.shellSingleQuote(tmpFile.absolutePath)
+        val r = RootShell.execSu("cp $srcQ $dstQ 2>&1", 60_000L)
+        if (r.exitCode != 0 || !tmpFile.exists() || tmpFile.length() <= 0) {
+            AppLog.e(TAG, "su cp isolated source to cache failed: ${r.stdout}")
+            runCatching { tmpFile.delete() }
+            return@withContext null
+        }
+        AppLog.i(TAG, "Isolated source copied to cache: ${tmpFile.absolutePath} (${tmpFile.length()} bytes)")
+        tmpFile
+    }
+
+    // ======================== 压缩 ========================
+
+    /**
+     * 创建归档（通用版）。
+     *
+     * 路径分流：
+     * - 普通目录 → 直接 Java commons-compress
+     * - 受限目录 → root chmod 放开父目录 → Java 压缩写入 → 恢复权限
+     */
+    suspend fun compressArchive(
+        sources: List<File>, targetArchive: File,
+        format: ArchiveFormat = ArchiveFormat.ZIP,
+        onProgress: ((Long, Long) -> Unit)? = null
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!format.isJavaWritable()) return@withContext false
+
+        if (needRootForWrite(targetArchive.absolutePath)) {
+            return@withContext stagedCompressRootChmod(sources, targetArchive, format, onProgress)
+        }
+
+        // 普通目录：直接 Java
+        val result = javaOp.createArchive(targetArchive, sources, format, onProgress)
+        if (result.isSuccess) return@withContext true
+        AppLog.w(TAG, "Java compress failed: ${result.exceptionOrNull()?.message}")
+        false
+    }
+
+    /** 保留旧 API 名：压缩为 ZIP。 */
+    suspend fun compressToZip(sources: List<File>, targetZip: File): Boolean =
+        compressArchive(sources, targetZip, ArchiveFormat.ZIP)
+
+    /**
+     * Root 压缩链路：chmod 放开父目录 + App 进程 commons-compress 压缩写入。
+     */
+    private suspend fun stagedCompressRootChmod(
+        sources: List<File>, targetArchive: File, format: ArchiveFormat,
+        onProgress: ((Long, Long) -> Unit)?
+    ): Boolean = withContext(Dispatchers.IO) {
+        val parentDir = targetArchive.parentFile
+            ?: throw IOException("Target archive has no parent directory")
+        val absPath = parentDir.absolutePath
+        val lock = chmodLocks.computeIfAbsent(absPath) { Mutex() }
+
+        try {
+            lock.withLock {
+                var origMode: String? = null
+                var dirCreatedByUs = false
+
+                try {
+                    if (!parentDir.exists()) {
+                        if (!RootShell.mkdir(absPath)) {
+                            throw RootExecuteException("Failed to create parent directory: $absPath")
+                        }
+                        dirCreatedByUs = true
+                    } else {
+                        origMode = readDirModeAsRoot(absPath)
+                    }
+
+                    val q = RootShell.shellSingleQuote(absPath)
+                    RootShell.execSu("chmod 777 $q 2>&1", 10_000L)
+
+                    // App 进程直接 Java 压缩
+                    val result = javaOp.createArchive(targetArchive, sources, format, onProgress)
+                    if (result.isSuccess) {
+                        AppLog.i(TAG, "Chmod compression succeeded for $absPath")
+                        return@withLock true
+                    }
+                    AppLog.w(TAG, "Chmod: Java compress failed: ${result.exceptionOrNull()?.message}")
+                    false
+                } catch (e: Exception) {
+                    AppLog.e(TAG, "Chmod compress error", e)
+                    throw if (e is RootExecuteException) e
+                    else RootExecuteException("Chmod compression failed: ${e.message}")
+                } finally {
+                    restoreMode(absPath, origMode, dirCreatedByUs)
+                }
+            }
+        } finally {
+            chmodLocks.remove(absPath)
+        }
+    }
+
+    // ======================== 删除条目 ========================
+
+    /**
+     * 从归档中删除指定条目（通用版）。
+     * 纯 ZIP 支持 Java 路径；其他格式需 root。
+     */
+    suspend fun removeArchiveEntries(
+        archive: File, selectionPaths: Collection<String>
+    ): Boolean = withContext(Dispatchers.IO) {
+        val format = detectFormat(archive)
+        if (!format.isKnown()) return@withContext false
+        val result = javaOp.removeEntries(archive, selectionPaths, format)
+        if (result.isSuccess) return@withContext true
+        AppLog.w(TAG, "Java removeEntries failed for $format: ${result.exceptionOrNull()?.message}, trying root...")
+        if (RootShell.isAvailable()) {
+            val rootResult = rootOp.removeEntries(archive, selectionPaths, format)
+            if (rootResult.isSuccess) return@withContext true
+            val rootEx = rootResult.exceptionOrNull()
+            if (rootEx is MissingBinaryException || rootEx is RootExecuteException) {
+                throw rootEx
+            }
+            return@withContext false
+        }
+        false
+    }
+
+    /** 保留旧 API 名：从 ZIP 中删除指定条目。 */
+    suspend fun removeZipEntries(
+        zipFile: File, selectionPaths: Collection<String>
+    ): Boolean = removeArchiveEntries(zipFile, selectionPaths)
+
+    // ======================== 传输（解压 + 可选删除） ========================
+
+    /**
+     * 将归档内选中项解压到 [targetDir]；若 [removeFromArchive] 为 true，成功后删除。
+     */
+    suspend fun transferArchiveEntries(
+        archive: File, targetDir: File,
         selectionPaths: Collection<String>,
-        removeFromZip: Boolean
+        removeFromArchive: Boolean
     ): Boolean = withContext(Dispatchers.IO) {
         val selectors = selectionPaths.map { normalizeSelector(it) }.filter { it.isNotEmpty() }
         if (selectors.isEmpty()) return@withContext false
-        if (!extractZipEntries(zipFile, targetDir, selectors)) return@withContext false
-        if (!removeFromZip) return@withContext true
-        removeZipEntries(zipFile, selectors)
+        if (!extractArchiveEntries(archive, targetDir, selectors)) return@withContext false
+        if (!removeFromArchive) return@withContext true
+        removeArchiveEntries(archive, selectors)
     }
 
-    /** 从 ZIP 中删除指定路径（及其子树）。 */
-    suspend fun removeZipEntries(
-        zipFile: File,
-        selectionPaths: Collection<String>
-    ): Boolean = withContext(Dispatchers.IO) {
-        val selectors = selectionPaths.map { normalizeSelector(it) }.filter { it.isNotEmpty() }.toSet()
-        if (selectors.isEmpty()) return@withContext false
-        if (tryRemoveZipEntriesStandard(zipFile, selectors)) return@withContext true
-        AppLog.w("ArchiveUtils", "Standard zip remove failed, trying root...")
-        tryRemoveZipEntriesWithRoot(zipFile, selectors)
-    }
+    /** 保留旧 API 名。 */
+    suspend fun transferZipEntries(
+        zipFile: File, targetDir: File,
+        selectionPaths: Collection<String>,
+        removeFromZip: Boolean
+    ): Boolean = transferArchiveEntries(zipFile, targetDir, selectionPaths, removeFromZip)
+
+    // ======================== 选择器工具方法 ========================
 
     fun normalizeSelector(path: String): String {
         val n = path.replace('\\', '/').trimStart('/')
         if (n.isEmpty()) return ""
-        return if (n.endsWith("/")) n else n
+        return n
     }
 
-    fun selectorForEntry(entry: ZipChildEntry): String {
+    fun selectorForEntry(entry: ArchiveEntryMeta): String {
         if (entry.zipPath.isEmpty()) return ""
         return if (entry.isDirectory && !entry.zipPath.endsWith("/")) {
             "${entry.zipPath}/"
@@ -213,341 +1017,5 @@ object ArchiveUtils {
                 name == sel
             }
         }
-    }
-
-    private fun normalizeZipPrefix(prefix: String): String {
-        if (prefix.isEmpty()) return ""
-        val p = prefix.replace('\\', '/').trimStart('/')
-        return if (p.endsWith("/")) p else "$p/"
-    }
-
-    private fun collectAllEntryNames(zipFile: File): List<String> {
-        if (!zipFile.exists() || !zipFile.canRead()) return emptyList()
-        return try {
-            ZipFile(zipFile).use { zf ->
-                zf.entries().asSequence().map { it.name.replace('\\', '/') }.toList()
-            }
-        } catch (e: Exception) {
-            AppLog.e("ArchiveUtils", "collectAllEntryNames failed", e)
-            emptyList()
-        }
-    }
-
-    private fun expandSelectionToEntryNames(zipFile: File, selectionPaths: Collection<String>): List<String> {
-        if (!zipFile.exists() || !zipFile.canRead()) return emptyList()
-        val selectors = selectionPaths.map { path ->
-            val n = path.replace('\\', '/')
-            if (n.endsWith("/")) n else n
-        }.toSet()
-        if (selectors.isEmpty()) return emptyList()
-        return try {
-            ZipFile(zipFile).use { zf ->
-                zf.entries().asSequence()
-                    .map { it.name.replace('\\', '/') }
-                    .filter { name ->
-                        selectors.any { sel ->
-                            if (sel.endsWith("/")) {
-                                name == sel.trimEnd('/') || name.startsWith(sel)
-                            } else {
-                                name == sel
-                            }
-                        }
-                    }
-                    .distinct()
-                    .toList()
-            }
-        } catch (e: Exception) {
-            AppLog.e("ArchiveUtils", "expandSelection failed", e)
-            emptyList()
-        }
-    }
-
-    private fun tryExtractSelectedStandard(
-        zipFile: File,
-        targetDir: File,
-        entryNames: List<String>
-    ): Boolean {
-        if (entryNames.isEmpty()) return false
-        try {
-            if (!targetDir.exists() && !targetDir.mkdirs() && !targetDir.exists()) {
-                return false
-            }
-            val nameSet = entryNames.toSet()
-            var extracted = 0
-            ZipFile(zipFile).use { zf ->
-                for (entryName in nameSet) {
-                    val entry = zf.getEntry(entryName) ?: continue
-                    val out = File(targetDir, entry.name.replace('\\', '/'))
-                    if (!isSafeZipTarget(targetDir, out)) {
-                        AppLog.e("ArchiveUtils", "Zip Slip: $entryName")
-                        return false
-                    }
-                    if (entry.isDirectory) {
-                        out.mkdirs()
-                    } else {
-                        out.parentFile?.mkdirs()
-                        zf.getInputStream(entry).use { input ->
-                            BufferedOutputStream(FileOutputStream(out)).use { bos ->
-                                input.copyTo(bos, 8192)
-                            }
-                        }
-                        extracted++
-                    }
-                }
-            }
-            return extracted > 0 || entryNames.any { it.endsWith("/") }
-        } catch (e: Exception) {
-            AppLog.e("ArchiveUtils", "Selective extraction failed", e)
-            return false
-        }
-    }
-
-    private fun tryExtractSelectedWithRoot(
-        zipFile: File,
-        targetDir: File,
-        selectionPaths: Collection<String>
-    ): Boolean {
-        if (!com.tencent.weishi.root.RootShell.isAvailable()) return false
-        if (!targetDir.exists()) {
-            if (!com.tencent.weishi.root.RootShell.mkdir(targetDir.absolutePath)) return false
-        }
-        val zipPath = com.tencent.weishi.root.RootShell.shellSingleQuote(zipFile.absolutePath)
-        val targetPath = com.tencent.weishi.root.RootShell.shellSingleQuote(targetDir.absolutePath)
-        val patterns = selectionPaths.map { path ->
-            val n = path.replace('\\', '/')
-            com.tencent.weishi.root.RootShell.shellSingleQuote(
-                if (n.endsWith("/")) "${n}*" else n
-            )
-        }
-        val patternArg = patterns.joinToString(" ")
-        val commands = listOf(
-            "unzip -o $zipPath $patternArg -d $targetPath 2>&1",
-            "busybox unzip -o $zipPath $patternArg -d $targetPath 2>&1"
-        )
-        for (cmd in commands) {
-            val result = com.tencent.weishi.root.RootShell.execSu(cmd, 300000L)
-            if (result.exitCode == 0 ||
-                result.stdout.contains("inflating:") ||
-                result.stdout.contains("extracting:")
-            ) {
-                com.tencent.weishi.root.RootShell.execSu("chmod -R 755 $targetPath 2>&1", 30000L)
-                return true
-            }
-        }
-        return false
-    }
-
-    private fun isSafeZipTarget(targetDir: File, outFile: File): Boolean {
-        return try {
-            outFile.canonicalPath.startsWith(targetDir.canonicalPath)
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    private fun tryRemoveZipEntriesStandard(zipFile: File, selectors: Set<String>): Boolean {
-        if (!zipFile.exists() || !zipFile.canRead()) return false
-        val tempFile = File(zipFile.parentFile, ".${zipFile.name}.rebuild")
-        try {
-            var kept = 0
-            ZipOutputStream(BufferedOutputStream(FileOutputStream(tempFile))).use { zos ->
-                ZipFile(zipFile).use { zf ->
-                    val entries = zf.entries()
-                    while (entries.hasMoreElements()) {
-                        val entry = entries.nextElement()
-                        val name = entry.name.replace('\\', '/')
-                        if (entryMatchesSelector(name, selectors)) continue
-                        copyZipEntry(zf, entry, zos)
-                        kept++
-                    }
-                }
-            }
-            if (kept == 0) {
-                ZipOutputStream(BufferedOutputStream(FileOutputStream(tempFile))).use { }
-            }
-            if (!zipFile.delete()) {
-                tempFile.delete()
-                return false
-            }
-            if (!tempFile.renameTo(zipFile)) {
-                FileOutputStream(zipFile).use { out ->
-                    tempFile.inputStream().use { input -> input.copyTo(out) }
-                }
-                tempFile.delete()
-            }
-            return true
-        } catch (e: Exception) {
-            AppLog.e("ArchiveUtils", "removeZipEntries failed", e)
-            tempFile.delete()
-            return false
-        }
-    }
-
-    private fun copyZipEntry(zf: ZipFile, entry: ZipEntry, zos: ZipOutputStream) {
-        val newEntry = ZipEntry(entry.name)
-        newEntry.time = entry.time
-        newEntry.method = entry.method
-        if (entry.size >= 0) {
-            newEntry.size = entry.size
-            newEntry.compressedSize = entry.compressedSize
-            newEntry.crc = entry.crc
-        }
-        zos.putNextEntry(newEntry)
-        if (!entry.isDirectory) {
-            zf.getInputStream(entry).use { input -> input.copyTo(zos, 8192) }
-        }
-        zos.closeEntry()
-    }
-
-    private fun tryRemoveZipEntriesWithRoot(zipFile: File, selectors: Set<String>): Boolean {
-        if (!com.tencent.weishi.root.RootShell.isAvailable()) return false
-        val zipPath = com.tencent.weishi.root.RootShell.shellSingleQuote(zipFile.absolutePath)
-        val patterns = selectors.map { sel ->
-            val n = sel.replace('\\', '/')
-            com.tencent.weishi.root.RootShell.shellSingleQuote(
-                if (n.endsWith("/")) "${n}*" else n
-            )
-        }
-        val patternArg = patterns.joinToString(" ")
-        val commands = listOf(
-            "zip -d $zipPath $patternArg 2>&1",
-            "busybox zip -d $zipPath $patternArg 2>&1"
-        )
-        for (cmd in commands) {
-            val result = com.tencent.weishi.root.RootShell.execSu(cmd, 120000L)
-            if (result.exitCode == 0) return true
-        }
-        return false
-    }
-    
-    /**
-     * 标准方法解压 ZIP
-     */
-    private fun tryExtractZipStandard(zipFile: File, targetDir: File): Boolean {
-        try {
-            // 检查源文件
-            if (!zipFile.exists() || !zipFile.canRead()) {
-                AppLog.e("ArchiveUtils", "Cannot read zip file: ${zipFile.absolutePath}")
-                return false
-            }
-            
-            // 创建目标目录
-            if (!targetDir.exists()) {
-                val created = targetDir.mkdirs()
-                if (!created && !targetDir.exists()) {
-                    AppLog.e("ArchiveUtils", "Cannot create target directory: ${targetDir.absolutePath}")
-                    return false
-                }
-            }
-            
-            var extractedCount = 0
-            ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zis ->
-                var entry: ZipEntry? = zis.nextEntry
-                while (entry != null) {
-                    val file = File(targetDir, entry.name)
-                    if (!isSafeZipTarget(targetDir, file)) {
-                        AppLog.e("ArchiveUtils", "Zip Slip detected: ${entry.name}")
-                        return false
-                    }
-                    
-                    if (entry.isDirectory) {
-                        file.mkdirs()
-                    } else {
-                        file.parentFile?.mkdirs()
-                        try {
-                            BufferedOutputStream(FileOutputStream(file)).use { bos ->
-                                zis.copyTo(bos, 8192)
-                            }
-                            extractedCount++
-                        } catch (e: Exception) {
-                            AppLog.e("ArchiveUtils", "Failed to extract: ${entry.name}", e)
-                            throw e
-                        }
-                    }
-                    zis.closeEntry()
-                    entry = zis.nextEntry
-                }
-            }
-            
-            AppLog.d("ArchiveUtils", "Successfully extracted $extractedCount files")
-            return extractedCount > 0
-        } catch (e: Exception) {
-            AppLog.e("ArchiveUtils", "Standard extraction failed", e)
-            return false
-        }
-    }
-    
-    /**
-     * 使用 Root 权限解压 ZIP
-     */
-    private fun tryExtractZipWithRoot(zipFile: File, targetDir: File): Boolean {
-        try {
-            // 检查 Root 权限
-            if (!com.tencent.weishi.root.RootShell.isAvailable()) {
-                AppLog.e("ArchiveUtils", "Root not available")
-                return false
-            }
-            
-            // 确保目标目录存在
-            if (!targetDir.exists()) {
-                val mkdirResult = com.tencent.weishi.root.RootShell.mkdir(targetDir.absolutePath)
-                if (!mkdirResult) {
-                    AppLog.e("ArchiveUtils", "Failed to create target directory with root")
-                    return false
-                }
-            }
-            
-            // 使用 unzip 命令解压
-            val zipPath = com.tencent.weishi.root.RootShell.shellSingleQuote(zipFile.absolutePath)
-            val targetPath = com.tencent.weishi.root.RootShell.shellSingleQuote(targetDir.absolutePath)
-            
-            // 尝试多种解压命令
-            val commands = listOf(
-                // 标准 unzip
-                "unzip -o $zipPath -d $targetPath 2>&1",
-                // busybox unzip
-                "busybox unzip -o $zipPath -d $targetPath 2>&1",
-                // toybox unzip (如果有)
-                "toybox unzip -o $zipPath -d $targetPath 2>&1"
-            )
-            
-            for (cmd in commands) {
-                AppLog.d("ArchiveUtils", "Trying: $cmd")
-                val result = com.tencent.weishi.root.RootShell.execSu(cmd, 300000L)
-                
-                if (result.exitCode == 0 || result.stdout.contains("inflating:") || result.stdout.contains("extracting:")) {
-                    AppLog.d("ArchiveUtils", "✓ Root extraction successful")
-                    AppLog.d("ArchiveUtils", "Output: ${result.stdout}")
-                    
-                    // 修复权限，确保应用可以访问
-                    val chmodResult = com.tencent.weishi.root.RootShell.execSu(
-                        "chmod -R 755 $targetPath 2>&1",
-                        30000L
-                    )
-                    AppLog.d("ArchiveUtils", "Chmod result: ${chmodResult.exitCode}")
-                    
-                    return true
-                } else {
-                    AppLog.w("ArchiveUtils", "Command failed: exit=${result.exitCode}")
-                    AppLog.w("ArchiveUtils", "stdout: ${result.stdout}")
-                    AppLog.w("ArchiveUtils", "stderr: ${result.stderr}")
-                }
-            }
-            
-            AppLog.e("ArchiveUtils", "All root extraction methods failed")
-            return false
-            
-        } catch (e: Exception) {
-            AppLog.e("ArchiveUtils", "Root extraction error", e)
-            return false
-        }
-    }
-
-    /**
-     * 判断文件是否为压缩包
-     */
-    fun isArchive(file: File): Boolean {
-        val ext = file.extension.lowercase()
-        return ext in setOf("zip", "jar", "apk")
     }
 }

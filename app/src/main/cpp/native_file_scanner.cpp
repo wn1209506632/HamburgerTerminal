@@ -9,6 +9,8 @@
 #include <ctime>
 #include <cerrno>
 #include <unistd.h>
+#include <cstdlib>
+#include <cctype>
 #include <android/log.h>
 
 #define LOG_TAG "NativeFileScanner"
@@ -28,6 +30,9 @@ static std::string wrapSuShell(const std::string& body) {
 // 全局 su 路径缓存
 static std::string g_su_path;
 static bool g_su_path_resolved = false;
+
+// 是否使用 -mm（mount-master）标志 —— 由 Kotlin 侧同步
+static bool g_use_mount_master = false;
 
 // 文件信息结构体
 struct FileEntry {
@@ -143,10 +148,13 @@ static std::string getSuCommand() {
 
     // Kotlin 侧已探测并同步了 su 路径 → 直接复用，不做任何 popen 子进程探测
     if (g_su_path_resolved && !g_su_path.empty()) {
-        if (g_su_path == "su") {
+        const std::string& su = g_su_path;
+        if (g_use_mount_master) {
+            g_su_command = su + " -mm -c";
+        } else if (su == "su") {
             g_su_command = "su -c";
         } else {
-            g_su_command = g_su_path + " -c";
+            g_su_command = su + " -c";
         }
         g_su_command_resolved = true;
         LOGI("Using Kotlin-provided su command: %s", g_su_command.c_str());
@@ -162,7 +170,12 @@ static std::string getSuCommand() {
     };
     for (int i = 0; candidates[i] != nullptr; i++) {
         if (access(candidates[i], X_OK) == 0) {
-            g_su_command = std::string(candidates[i]) + " -c";
+            std::string su = candidates[i];
+            if (g_use_mount_master) {
+                g_su_command = su + " -mm -c";
+            } else {
+                g_su_command = su + " -c";
+            }
             g_su_command_resolved = true;
             g_su_path = candidates[i];
             g_su_path_resolved = true;
@@ -171,7 +184,11 @@ static std::string getSuCommand() {
         }
     }
 
-    g_su_command = "su -c";
+    if (g_use_mount_master) {
+        g_su_command = "su -mm -c";
+    } else {
+        g_su_command = "su -c";
+    }
     g_su_command_resolved = true;
     LOGE("Falling back to su -c (no Kotlin path, no access match)");
     return g_su_command;
@@ -280,16 +297,21 @@ static void enrichEntriesStatRoot(const std::string& dir, std::vector<FileEntry>
         names += "'";
     }
 
-    char inner[4096];
-    snprintf(inner, sizeof(inner),
-             "%s 'cd \"%s\" 2>/dev/null && stat -c \"%%n|%%s|%%Y|%%F|%%a\" %s 2>/dev/null'",
-             su_cmd.c_str(), dir.c_str(), names.c_str());
+    // 使用 std::string 动态拼接，避免固定缓冲区截断（/data/data 可达 200+ 条目）
+    std::string inner;
+    inner.reserve(su_cmd.size() + dir.size() + names.size() + 64);
+    inner += su_cmd;
+    inner += " 'cd \"";
+    inner += dir;
+    inner += "\" 2>/dev/null && stat -c \"%n|%s|%Y|%F|%a\" ";
+    inner += names;
+    inner += " 2>/dev/null'";
     std::string cmd = wrapSuShell(inner);
 
     FILE* pipe = popen(cmd.c_str(), "r");
     if (!pipe) return;
 
-    char line[512];
+    char line[4096];
     while (fgets(line, sizeof(line), pipe)) {
         size_t len = strlen(line);
         while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
@@ -318,6 +340,114 @@ static void enrichEntriesStatRoot(const std::string& dir, std::vector<FileEntry>
         }
     }
     pclose(pipe);
+
+    // ── fallback：检查是否有条目仍为默认值（stat 整体失败时全部为默认值） ──
+    bool needFallback = false;
+    for (const auto& fe : entries) {
+        if (!fe.is_dir && fe.size == 0 && fe.modified == 0) {
+            needFallback = true;
+            break;
+        }
+        if (fe.modified == 0 && fe.mode == 0644 && !fe.is_dir) {
+            needFallback = true;
+            break;
+        }
+    }
+    if (!needFallback) return;
+
+    LOGD("Stat fallback: using ls -la for %s (%zu entries)", dir.c_str(), entries.size());
+
+    std::string ls_inner;
+    ls_inner += su_cmd;
+    ls_inner += " 'ls -la \"";
+    ls_inner += dir;
+    ls_inner += "\" 2>/dev/null'";
+    std::string ls_cmd = wrapSuShell(ls_inner);
+
+    FILE* ls_pipe = popen(ls_cmd.c_str(), "r");
+    if (!ls_pipe) return;
+
+    char ls_line[4096];
+    while (fgets(ls_line, sizeof(ls_line), ls_pipe)) {
+        size_t len = strlen(ls_line);
+        while (len > 0 && (ls_line[len-1] == '\n' || ls_line[len-1] == '\r'))
+            ls_line[--len] = '\0';
+        if (len == 0 || ls_line[0] == 't') continue; // skip "total NNN"
+
+        char perm[12] = {0};
+        long long fsize = 0;
+        char month[8] = {0}, day_str[8] = {0}, time_or_year[16] = {0};
+        int name_off = 0;
+
+        if (sscanf(ls_line, "%11s %*d %*s %*s %lld %7s %7s %15s %n",
+                   perm, &fsize, month, day_str, time_or_year, &name_off) < 5)
+            continue;
+        if (name_off <= 0 || name_off >= (int)len) continue;
+
+        const char* fname = ls_line + name_off;
+        // 跳过 . 和 ..
+        if (fname[0] == '.' && (fname[1] == '\0' ||
+            (fname[1] == '.' && fname[2] == '\0'))) continue;
+        // ls -la 列目录时条目不带 / 后缀，但以防万一
+        std::string name_str(fname);
+        if (!name_str.empty() && name_str.back() == '/') name_str.pop_back();
+        if (name_str.empty()) continue;
+
+        for (auto& fe : entries) {
+            if (fe.name != name_str) continue;
+
+            // 权限字符串 → octal mode
+            int m = 0;
+            if (perm[1] == 'r') m += 0400;
+            if (perm[2] == 'w') m += 0200;
+            if (perm[3] == 'x' || perm[3] == 's') m += 0100;
+            if (perm[4] == 'r') m += 0040;
+            if (perm[5] == 'w' || perm[5] == 's') m += 0020;
+            if (perm[6] == 'x' || perm[6] == 't') m += 0010;
+            if (perm[7] == 'r') m += 0004;
+            if (perm[8] == 'w') m += 0002;
+            if (perm[9] == 'x' || perm[9] == 't') m += 0001;
+            if (m > 0) fe.mode = m;
+
+            if (!fe.is_dir) fe.size = fsize;
+
+            // 解析时间：ls 输出 "Jan  1 12:34"（今年内）或 "Jan  1  2024"（更早）
+            static const char* months[] = {
+                "Jan","Feb","Mar","Apr","May","Jun",
+                "Jul","Aug","Sep","Oct","Nov","Dec"
+            };
+            int mon = 0;
+            for (int i = 0; i < 12; i++) {
+                if (strcmp(month, months[i]) == 0) { mon = i; break; }
+            }
+            int day = (int)strtol(day_str, nullptr, 10);
+
+            struct tm tm_val;
+            memset(&tm_val, 0, sizeof(tm_val));
+            tm_val.tm_mon = mon;
+            tm_val.tm_mday = day;
+
+            bool has_time = (strchr(time_or_year, ':') != nullptr);
+            if (has_time) {
+                int h = 0, mi = 0;
+                sscanf(time_or_year, "%d:%d", &h, &mi);
+                time_t now = time(nullptr);
+                struct tm now_tm;
+                localtime_r(&now, &now_tm);
+                tm_val.tm_year = now_tm.tm_year;
+                tm_val.tm_hour = h;
+                tm_val.tm_min = mi;
+            } else {
+                int yr = (int)strtol(time_or_year, nullptr, 10);
+                tm_val.tm_year = yr - 1900;
+            }
+            time_t ts = mktime(&tm_val);
+            if (ts > 0) fe.modified = (long long)ts * 1000LL;
+
+            break;
+        }
+    }
+    pclose(ls_pipe);
 }
 
 /**
@@ -327,8 +457,13 @@ static bool scanRoot(const std::string& path, std::vector<FileEntry>& entries) {
     LOGD("Attempting ROOT scan: %s", path.c_str());
 
     std::string su_cmd = getSuCommand();
-    char inner[1024];
-    snprintf(inner, sizeof(inner), "%s 'ls -1Ap \"%s\" 2>/dev/null'", su_cmd.c_str(), path.c_str());
+    // 用 std::string 动态拼接，避免固定 char[] 截断长路径
+    std::string inner;
+    inner.reserve(su_cmd.size() + path.size() + 64);
+    inner += su_cmd;
+    inner += " 'ls -1Ap \"";
+    inner += path;
+    inner += "\" 2>/dev/null'";
     std::string cmd = wrapSuShell(inner);
 
     LOGD("Executing ROOT command: %s", cmd.c_str());
@@ -339,7 +474,7 @@ static bool scanRoot(const std::string& path, std::vector<FileEntry>& entries) {
         return false;
     }
 
-    char line[1024];
+    char line[4096];
     int count = 0;
     while (fgets(line, sizeof(line), pipe)) {
         size_t len = strlen(line);
@@ -384,8 +519,42 @@ static bool scanRoot(const std::string& path, std::vector<FileEntry>& entries) {
  * 不再判断是否需要 ROOT，直接并行尝试
  */
 static bool needsRootListing(const std::string& path) {
-    return path == "/" || path == "/data" || path == "/system" || path == "/vendor" ||
-           path == "/proc" || path == "/sys";
+    if (path == "/" || path == "/data" || path == "/system" || path == "/vendor" ||
+        path == "/proc" || path == "/sys") {
+        return true;
+    }
+    // /data/data 及其子目录：应用私有数据，opendir 可能返回不完整结果，必须 ROOT 优先
+    if (path == "/data/data" || path.rfind("/data/data/", 0) == 0) {
+        return true;
+    }
+    // 外置存储 Android/data、Android/obb：第三方包目录受 Scoped Storage 隔离，
+    // 普通 uid 的 stat 返回虚假数据（size=0, mode=644），必须 ROOT 读取真实元数据。
+    // 匹配多种路径形式：/storage/emulated/0/、/sdcard/、/storage/*/（多用户）
+    if (path.find("/Android/data/") != std::string::npos ||
+        path.find("/Android/obb/") != std::string::npos) {
+        // 排除 /data/data/ 下碰巧包含 Android/data 的路径（已由上方 /data/data/ 规则覆盖）
+        if (path.find("/storage/") != std::string::npos ||
+            path.find("/sdcard/") != std::string::npos ||
+            path.rfind("/sdcard", 0) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * 判断路径是否位于第三方 Android/data/obb 隔离目录。
+ * 这些目录下普通 uid 的 stat 返回虚假数据（size=0, mode=644），
+ * 必须使用 root 扫描；root 扫描失败时不能降级到 native（数据全是假的）。
+ */
+static bool isIsolatedStoragePath(const std::string& path) {
+    if (path.find("/Android/data/") == std::string::npos &&
+        path.find("/Android/obb/") == std::string::npos) {
+        return false;
+    }
+    return path.find("/storage/") != std::string::npos ||
+           path.find("/sdcard/") != std::string::npos ||
+           path.rfind("/sdcard", 0) == 0;
 }
 
 static bool scanDirectory(const std::string& path, std::vector<FileEntry>& entries) {
@@ -398,6 +567,12 @@ static bool scanDirectory(const std::string& path, std::vector<FileEntry>& entri
             entries = rootEntries;
             LOGD("Using ROOT scan for system path: %s (%zu entries)", path.c_str(), entries.size());
             return true;
+        }
+        // ★ 第三方 Android/data/obb 隔离目录：native 扫描返回的全是假数据（size=0, mode=644），
+        // 绝对不能降级到 native，否则 UI 显示 0B 假文件。root 失败就返回空。
+        if (isIsolatedStoragePath(path)) {
+            LOGE("ROOT scan failed for isolated storage path, NO native fallback: %s", path.c_str());
+            return false;
         }
         if (scanNative(path, nativeEntries) && !nativeEntries.empty()) {
             entries = nativeEntries;
@@ -864,4 +1039,21 @@ Java_com_tencent_weishi_file_NativeFileScanner_testSuAvailableNative(
     
     pclose(pipe);
     return found_root ? JNI_TRUE : JNI_FALSE;
+}
+
+/**
+ * JNI 接口：设置是否使用 mount-master（-mm）标志
+ * 由 Kotlin 侧在初始化时根据 RootShell 探测结果同步
+ * -mm 确保 su 命令在全局 mount namespace 执行，
+ * 否则 /data/data 等目录在不完整的命名空间中看不到全部条目
+ */
+extern "C"
+JNIEXPORT void JNICALL
+Java_com_tencent_weishi_file_NativeFileScanner_setMountMasterNative(
+        JNIEnv *env,
+        jobject /* this */,
+        jboolean useMountMaster) {
+    g_use_mount_master = (useMountMaster == JNI_TRUE);
+    resetSuCommandCache();
+    LOGI("mount-master flag set: %s", g_use_mount_master ? "true" : "false");
 }

@@ -1,6 +1,7 @@
 package com.tencent.weishi.file
 
 import android.widget.Toast
+import com.tencent.weishi.util.AppLog
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -67,7 +68,7 @@ fun ArchiveBrowserPane(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var currentPrefix by remember(zipFile) { mutableStateOf("") }
-    var children by remember { mutableStateOf<List<ArchiveUtils.ZipChildEntry>>(emptyList()) }
+    var children by remember { mutableStateOf<List<ZipChildEntry>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
     var listReloadKey by remember { mutableIntStateOf(0) }
@@ -96,13 +97,13 @@ fun ArchiveBrowserPane(
         return true
     }
 
-    fun toggleSelect(entry: ArchiveUtils.ZipChildEntry) {
+    fun toggleSelect(entry: ZipChildEntry) {
         val key = ArchiveUtils.selectorForEntry(entry)
         if (key.isEmpty()) return
         selection = if (selection.contains(key)) selection - key else selection + key
     }
 
-    fun selectorsForMenu(contextEntries: List<ArchiveUtils.ZipChildEntry>): List<String> {
+    fun selectorsForMenu(contextEntries: List<ZipChildEntry>): List<String> {
         val fromSelection = selection.toList()
         if (fromSelection.isNotEmpty()) return fromSelection
         return contextEntries.map { ArchiveUtils.selectorForEntry(it) }.filter { it.isNotEmpty() }
@@ -112,18 +113,37 @@ fun ArchiveBrowserPane(
         if (paths.isEmpty()) return
         busy = true
         scope.launch {
-            val ok = ArchiveUtils.transferZipEntries(zipFile, otherDir, paths, removeFromZip)
-            busy = false
-            selection = emptySet()
-            if (ok) {
-                listReloadKey++
-                Toast.makeText(
-                    context,
-                    if (removeFromZip) R.string.archive_move_from_zip_ok else R.string.done,
-                    Toast.LENGTH_SHORT
-                ).show()
-                onTransferred()
-            } else {
+            try {
+                val ok = ArchiveUtils.transferZipEntries(zipFile, otherDir, paths, removeFromZip)
+                busy = false
+                selection = emptySet()
+                if (ok) {
+                    listReloadKey++
+                    Toast.makeText(
+                        context,
+                        if (removeFromZip) R.string.archive_move_from_zip_ok else R.string.done,
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    onTransferred()
+                } else {
+                    Toast.makeText(context, R.string.error_generic, Toast.LENGTH_LONG).show()
+                }
+            } catch (e: InsufficientWritePermissionException) {
+                busy = false
+                selection = emptySet()
+                Toast.makeText(context, R.string.extract_failed_permission, Toast.LENGTH_LONG).show()
+            } catch (e: MissingBinaryException) {
+                busy = false
+                selection = emptySet()
+                Toast.makeText(context, R.string.error_binary_missing, Toast.LENGTH_LONG).show()
+            } catch (e: RootExecuteException) {
+                busy = false
+                selection = emptySet()
+                Toast.makeText(context, R.string.error_root_failed, Toast.LENGTH_LONG).show()
+            } catch (e: Exception) {
+                busy = false
+                selection = emptySet()
+                AppLog.e("ArchiveBrowser", "Unexpected error", e)
                 Toast.makeText(context, R.string.error_generic, Toast.LENGTH_LONG).show()
             }
         }
@@ -133,14 +153,33 @@ fun ArchiveBrowserPane(
         if (paths.isEmpty()) return
         busy = true
         scope.launch {
-            val ok = ArchiveUtils.extractZipEntries(zipFile, extractToDir, paths)
-            busy = false
-            selection = emptySet()
-            if (ok) {
-                Toast.makeText(context, R.string.extract_success, Toast.LENGTH_SHORT).show()
-                onTransferred()
-            } else {
-                Toast.makeText(context, R.string.extract_failed, Toast.LENGTH_LONG).show()
+            try {
+                val ok = ArchiveUtils.extractZipEntries(zipFile, extractToDir, paths)
+                busy = false
+                selection = emptySet()
+                if (ok) {
+                    Toast.makeText(context, R.string.extract_success, Toast.LENGTH_SHORT).show()
+                    onTransferred()
+                } else {
+                    Toast.makeText(context, R.string.extract_failed, Toast.LENGTH_LONG).show()
+                }
+            } catch (e: InsufficientWritePermissionException) {
+                busy = false
+                selection = emptySet()
+                Toast.makeText(context, R.string.extract_failed_permission, Toast.LENGTH_LONG).show()
+            } catch (e: MissingBinaryException) {
+                busy = false
+                selection = emptySet()
+                Toast.makeText(context, R.string.error_binary_missing, Toast.LENGTH_LONG).show()
+            } catch (e: RootExecuteException) {
+                busy = false
+                selection = emptySet()
+                Toast.makeText(context, R.string.error_root_failed, Toast.LENGTH_LONG).show()
+            } catch (e: Exception) {
+                busy = false
+                selection = emptySet()
+                AppLog.e("ArchiveBrowser", "Unexpected error", e)
+                Toast.makeText(context, R.string.error_generic, Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -153,7 +192,7 @@ fun ArchiveBrowserPane(
 
     val displayed = buildList {
         if (currentPrefix.isNotEmpty()) {
-            add(ArchiveUtils.ZipChildEntry("..", "", isDirectory = true, sizeBytes = 0L, modifiedMs = 0L))
+            add(ZipChildEntry("..", "", isDirectory = true, sizeBytes = 0L, modifiedMs = 0L))
         }
         addAll(children)
     }

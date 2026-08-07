@@ -1,11 +1,18 @@
 package com.tencent.weishi.file
 
+import android.os.Build
+import android.os.Environment
 import android.widget.Toast
+import com.tencent.weishi.util.AppLog
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -15,6 +22,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -23,24 +31,70 @@ import com.tencent.weishi.R
 import kotlinx.coroutines.launch
 import java.io.File
 
+/** 可创建的压缩格式列表（纯 Java 可写的格式）。 */
+private val CREATABLE_FORMATS = listOf(
+    ArchiveFormat.ZIP,
+    ArchiveFormat.TAR,
+    ArchiveFormat.TAR_GZ,
+    ArchiveFormat.TAR_BZ2,
+    ArchiveFormat.TAR_XZ,
+    ArchiveFormat.TAR_ZST
+)
+
+/** 格式显示名称。 */
+private fun ArchiveFormat.displayName(): String = when (this) {
+    ArchiveFormat.ZIP -> "ZIP"
+    ArchiveFormat.TAR -> "TAR"
+    ArchiveFormat.TAR_GZ -> "TAR.GZ"
+    ArchiveFormat.TAR_BZ2 -> "TAR.BZ2"
+    ArchiveFormat.TAR_XZ -> "TAR.XZ"
+    ArchiveFormat.TAR_ZST -> "TAR.ZST"
+    ArchiveFormat.SEVEN_Z -> "7Z"
+    ArchiveFormat.RAR -> "RAR"
+    ArchiveFormat.GZ -> "GZ"
+    ArchiveFormat.BZ2 -> "BZ2"
+    ArchiveFormat.XZ -> "XZ"
+    ArchiveFormat.ZST -> "ZST"
+    ArchiveFormat.UNKNOWN -> ""
+}
+
 /**
- * 压缩对话框
+ * 根据格式修正文件名后缀。
+ */
+private fun adjustExtension(baseName: String, format: ArchiveFormat): String {
+    val nameWithoutOld = baseName
+        .removeSuffix(".zip").removeSuffix(".tar").removeSuffix(".tar.gz")
+        .removeSuffix(".tgz").removeSuffix(".tar.bz2").removeSuffix(".tbz2")
+        .removeSuffix(".tar.xz").removeSuffix(".txz").removeSuffix(".tar.zst")
+        .removeSuffix(".tzst").removeSuffix(".7z").removeSuffix(".rar")
+        .removeSuffix(".gz").removeSuffix(".bz2").removeSuffix(".xz").removeSuffix(".zst")
+    val clean = if (nameWithoutOld.isEmpty()) baseName else nameWithoutOld
+    val ext = format.defaultExtension().removePrefix(".")
+    return "$clean.$ext"
+}
+
+/**
+ * 压缩对话框 — 支持多格式选择。
  */
 @Composable
 fun CompressDialog(
     files: List<File>,
     targetDir: File,
     onDismiss: () -> Unit,
-    onSuccess: () -> Unit
+    onSuccess: () -> Unit,
+    onRequestStorageAccess: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var zipName by remember {
-        mutableStateOf(
-            if (files.size == 1) "${files[0].nameWithoutExtension}.zip"
-            else "archive.zip"
-        )
+    var selectedFormat by remember { mutableStateOf(ArchiveFormat.ZIP) }
+    var formatMenuOpen by remember { mutableStateOf(false) }
+
+    val defaultName = if (files.size == 1) {
+        "${files[0].nameWithoutExtension}.zip"
+    } else {
+        "archive.zip"
     }
+    var archiveName by remember { mutableStateOf(defaultName) }
     var processing by remember { mutableStateOf(false) }
 
     AlertDialog(
@@ -48,9 +102,44 @@ fun CompressDialog(
         title = { Text(stringResource(R.string.compress_title)) },
         text = {
             Column {
+                // 格式选择行
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.compress_format),
+                        modifier = Modifier.padding(end = 8.dp)
+                    )
+                    TextButton(
+                        onClick = { formatMenuOpen = true },
+                        enabled = !processing
+                    ) {
+                        Text(selectedFormat.displayName())
+                    }
+                    DropdownMenu(
+                        expanded = formatMenuOpen,
+                        onDismissRequest = { formatMenuOpen = false }
+                    ) {
+                        for (fmt in CREATABLE_FORMATS) {
+                            DropdownMenuItem(
+                                text = { Text(fmt.displayName()) },
+                                onClick = {
+                                    formatMenuOpen = false
+                                    if (fmt != selectedFormat) {
+                                        selectedFormat = fmt
+                                        archiveName = adjustExtension(archiveName, fmt)
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
                 OutlinedTextField(
-                    value = zipName,
-                    onValueChange = { zipName = it },
+                    value = archiveName,
+                    onValueChange = { archiveName = it },
                     label = { Text(stringResource(R.string.compress_name)) },
                     enabled = !processing,
                     modifier = Modifier.fillMaxWidth()
@@ -67,21 +156,40 @@ fun CompressDialog(
         confirmButton = {
             TextButton(
                 onClick = {
-                    if (zipName.isBlank()) {
+                    if (archiveName.isBlank()) {
                         Toast.makeText(context, R.string.compress_name_empty, Toast.LENGTH_SHORT).show()
+                        return@TextButton
+                    }
+                    // Android 11+ 预检查：未获授"所有文件访问权限"时直接引导用户去设置页
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                        && !Environment.isExternalStorageManager()) {
+                        Toast.makeText(context, R.string.storage_permission_required, Toast.LENGTH_LONG).show()
+                        onRequestStorageAccess()
                         return@TextButton
                     }
                     processing = true
                     scope.launch {
-                        val targetZip = File(targetDir, zipName)
-                        val success = ArchiveUtils.compressToZip(files, targetZip)
-                        processing = false
-                        if (success) {
-                            Toast.makeText(context, R.string.compress_success, Toast.LENGTH_SHORT).show()
-                            onSuccess()
-                            onDismiss()
-                        } else {
-                            Toast.makeText(context, R.string.compress_failed, Toast.LENGTH_LONG).show()
+                        val target = File(targetDir, archiveName)
+                        try {
+                            val success = ArchiveUtils.compressArchive(files, target, selectedFormat)
+                            processing = false
+                            if (success) {
+                                Toast.makeText(context, R.string.compress_success, Toast.LENGTH_SHORT).show()
+                                onSuccess()
+                                onDismiss()
+                            } else {
+                                Toast.makeText(context, R.string.compress_failed, Toast.LENGTH_LONG).show()
+                            }
+                        } catch (e: MissingBinaryException) {
+                            processing = false
+                            Toast.makeText(context, R.string.error_binary_missing, Toast.LENGTH_LONG).show()
+                        } catch (e: RootExecuteException) {
+                            processing = false
+                            Toast.makeText(context, R.string.error_root_failed, Toast.LENGTH_LONG).show()
+                        } catch (e: Exception) {
+                            processing = false
+                            AppLog.e("ArchiveDialog", "Unexpected error", e)
+                            Toast.makeText(context, R.string.error_generic, Toast.LENGTH_LONG).show()
                         }
                     }
                 },
@@ -102,20 +210,40 @@ fun CompressDialog(
 }
 
 /**
- * 解压对话框
+ * 解压对话框 — 自动检测格式，支持所有归档类型。
  */
 @Composable
 fun ExtractDialog(
     zipFile: File,
     currentDir: File,
     onDismiss: () -> Unit,
-    onSuccess: () -> Unit
+    onSuccess: () -> Unit,
+    onRequestStorageAccess: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var targetName by remember {
-        mutableStateOf(zipFile.nameWithoutExtension)
+    val detectedFormat = remember(zipFile) { ArchiveUtils.detectFormat(zipFile) }
+    val needsRoot = remember(zipFile) { ArchiveUtils.needsRootForFormat(zipFile) }
+
+    // 对于多后缀格式如 .tar.gz，nameWithoutExtension 只去掉 .gz，需要手动处理
+    val defaultFolderName = remember(zipFile) {
+        val name = zipFile.name
+        val lower = name.lowercase()
+        val base = when {
+            lower.endsWith(".tar.gz") -> name.dropLast(7)
+            lower.endsWith(".tar.bz2") -> name.dropLast(8)
+            lower.endsWith(".tar.xz") -> name.dropLast(7)
+            lower.endsWith(".tar.zst") -> name.dropLast(8)
+            lower.endsWith(".tgz") -> name.dropLast(4)
+            lower.endsWith(".tbz2") -> name.dropLast(5)
+            lower.endsWith(".txz") -> name.dropLast(4)
+            lower.endsWith(".tzst") -> name.dropLast(5)
+            else -> zipFile.nameWithoutExtension
+        }
+        base.ifEmpty { zipFile.nameWithoutExtension }
     }
+
+    var targetName by remember { mutableStateOf(defaultFolderName) }
     var processing by remember { mutableStateOf(false) }
 
     AlertDialog(
@@ -123,6 +251,18 @@ fun ExtractDialog(
         title = { Text(stringResource(R.string.extract_title)) },
         text = {
             Column {
+                // 显示检测到的格式
+                Text(
+                    text = stringResource(R.string.extract_format_label, detectedFormat.displayName()),
+                    modifier = Modifier.padding(bottom = 4.dp)
+                )
+                if (needsRoot) {
+                    Text(
+                        text = stringResource(R.string.extract_root_required),
+                        modifier = Modifier.padding(bottom = 4.dp),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
                 Text(
                     text = stringResource(R.string.extract_hint),
                     modifier = Modifier.padding(bottom = 8.dp)
@@ -150,17 +290,39 @@ fun ExtractDialog(
                         Toast.makeText(context, R.string.extract_name_empty, Toast.LENGTH_SHORT).show()
                         return@TextButton
                     }
+                    // Android 11+ 预检查：未获授"所有文件访问权限"时直接引导用户去设置页
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                        && !Environment.isExternalStorageManager()) {
+                        Toast.makeText(context, R.string.storage_permission_required, Toast.LENGTH_LONG).show()
+                        onRequestStorageAccess()
+                        return@TextButton
+                    }
                     processing = true
                     scope.launch {
                         val targetDir = File(currentDir, targetName)
-                        val success = ArchiveUtils.extractZip(zipFile, targetDir)
-                        processing = false
-                        if (success) {
-                            Toast.makeText(context, R.string.extract_success, Toast.LENGTH_SHORT).show()
-                            onSuccess()
-                            onDismiss()
-                        } else {
-                            Toast.makeText(context, R.string.extract_failed, Toast.LENGTH_LONG).show()
+                        try {
+                            val success = ArchiveUtils.extractArchive(zipFile, targetDir)
+                            processing = false
+                            if (success) {
+                                Toast.makeText(context, R.string.extract_success, Toast.LENGTH_SHORT).show()
+                                onSuccess()
+                                onDismiss()
+                            } else {
+                                Toast.makeText(context, R.string.extract_failed, Toast.LENGTH_LONG).show()
+                            }
+                        } catch (e: InsufficientWritePermissionException) {
+                            processing = false
+                            Toast.makeText(context, R.string.extract_failed_permission, Toast.LENGTH_LONG).show()
+                        } catch (e: MissingBinaryException) {
+                            processing = false
+                            Toast.makeText(context, R.string.error_binary_missing, Toast.LENGTH_LONG).show()
+                        } catch (e: RootExecuteException) {
+                            processing = false
+                            Toast.makeText(context, R.string.error_root_failed, Toast.LENGTH_LONG).show()
+                        } catch (e: Exception) {
+                            processing = false
+                            AppLog.e("ArchiveDialog", "Unexpected error", e)
+                            Toast.makeText(context, R.string.error_generic, Toast.LENGTH_LONG).show()
                         }
                     }
                 },
