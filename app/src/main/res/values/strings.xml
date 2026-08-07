@@ -171,17 +171,22 @@
     <string name="editor_search_not_found">未找到</string>
 
     <!-- 压缩与解压缩 -->
-    <string name="compress_title">压缩为 ZIP</string>
+    <string name="compress_title">压缩</string>
     <string name="compress_name">压缩包名称</string>
     <string name="compress_name_empty">请输入压缩包名称</string>
     <string name="compress_success">压缩成功</string>
     <string name="compress_failed">压缩失败</string>
-    <string name="extract_title">解压 ZIP</string>
+    <string name="compress_format">格式</string>
+    <string name="extract_title">解压</string>
     <string name="extract_hint">将解压到当前目录下的文件夹</string>
     <string name="extract_folder_name">目标文件夹名称</string>
     <string name="extract_name_empty">请输入文件夹名称</string>
     <string name="extract_success">解压成功</string>
     <string name="extract_failed">解压失败</string>
+    <string name="extract_failed_permission">无法写入目标目录，请尝试其他位置或使用 Root 权限</string>
+    <string name="storage_permission_required">需要"所有文件访问权限"才能操作此目录，请在设置中授权</string>
+    <string name="extract_format_label">格式: %1$s</string>
+    <string name="extract_root_required">此格式需要 Root 权限才能解压</string>
     <string name="menu_compress">压缩</string>
     <string name="menu_extract">解压</string>
     <string name="menu_browse_archive">浏览压缩包</string>
@@ -201,4 +206,7 @@
     <string name="settings_single_pane">单栏布局</string>
     <string name="settings_pane_mode">目录排列方式</string>
     <string name="apk_search_hint">搜索应用名称或包名…</string>
+    <string name="error_binary_missing">缺少必要的解压工具，请确认设备已安装 7z 或 busybox</string>
+    <string name="error_root_failed">Root 命令执行失败，请检查 Root 权限</string>
+    <string name="error_archive_corrupted">压缩包已损坏，无法完成操作</string>
 </resources>

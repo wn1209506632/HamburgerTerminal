@@ -418,7 +418,7 @@ internal fun FilePane(
                                         // 无选中 → 正常打开文件/目录
                                         when {
                                             !entry.isDirectory &&
-                                                entry.file.extension.equals("apk", ignoreCase = true) -> {
+                                                isApkFileName(entry.file.name) -> {
                                                 try {
                                                     IntentOpen.tryInstallApkDirect(context, entry.file)
                                                 } catch (_: Exception) {
@@ -602,7 +602,7 @@ internal fun FilePane(
                                         }
                                     )
                                     // APK 文件显示"安装"选项
-                                    if (entry.file.extension.lowercase() == "apk") {
+                                    if (isApkFileName(entry.file.name)) {
                                         DropdownMenuItem(
                                             text = { Text("📦 安装") },
                                             onClick = {

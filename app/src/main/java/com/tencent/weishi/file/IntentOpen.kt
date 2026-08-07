@@ -36,8 +36,7 @@ object IntentOpen {
             }
             
             // 获取 MIME 类型
-            val ext = file.extension.lowercase(Locale.getDefault())
-            val mime = getMimeType(ext)
+            val mime = getMimeTypeForFile(file)
             
             // 创建分享 Intent
             val shareIntent = Intent(Intent.ACTION_SEND).apply {
@@ -70,8 +69,7 @@ object IntentOpen {
         AppLog.d("IntentOpen", "=== tryOpenFile ===")
         AppLog.d("IntentOpen", "File: ${file.absolutePath}")
         
-        val ext = file.extension.lowercase(Locale.getDefault())
-        val mime = getMimeType(ext)
+        val mime = getMimeTypeForFile(file)
         
         // 准备文件URI
         val uri = prepareFileUri(context, file)
@@ -109,8 +107,7 @@ object IntentOpen {
     fun tryOpenFileWithChooser(context: Context, file: File): Boolean {
         try {
             // 获取 MIME 类型
-            val ext = file.extension.lowercase(Locale.getDefault())
-            val mime = getMimeType(ext)
+            val mime = getMimeTypeForFile(file)
             
             // 准备可访问的文件 URI（复制到缓存目录）
             val fileUri = prepareFileUri(context, file)
@@ -717,6 +714,15 @@ object IntentOpen {
         }
     }
     
+    /**
+     * 根据文件获取 MIME 类型（含 APK 后缀识别，如 .apk.1）。
+     */
+    private fun getMimeTypeForFile(file: File): String {
+        if (isApkFileName(file.name)) return "application/vnd.android.package-archive"
+        val ext = file.extension.lowercase(Locale.getDefault())
+        return getMimeType(ext)
+    }
+
     /**
      * 根据文件扩展名获取 MIME 类型
      */

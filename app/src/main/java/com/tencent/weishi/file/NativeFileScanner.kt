@@ -43,6 +43,17 @@ object NativeFileScanner {
             if (execBinary != "su") {
                 setCustomSuPathNative(execBinary)
             }
+            // 同步 mount-master 标志：RootShell 已探测 su 是否支持 -mm，
+            // 有 -mm 时必须同步给 C++，否则 C++ 层 su 命令在应用私有 namespace 执行，
+            // /data/data 等目录看不到全部条目
+            try {
+                val argv = com.tencent.weishi.root.RootShell.suRootArgv()
+                val useMM = argv.any { it == "-mm" || it == "--mount-master" }
+                setMountMasterNative(useMM)
+                AppLog.i(TAG, "mount-master synced: $useMM (argv=${argv.joinToString(" ")})")
+            } catch (e: Exception) {
+                AppLog.w(TAG, "Failed to sync mount-master flag", e)
+            }
             AppLog.i(TAG, "su synced to native: exec=$execBinary display=${com.tencent.weishi.root.SuResolver.displaySuPath()}")
         } catch (e: Exception) {
             AppLog.e(TAG, "Failed to initialize su", e)
@@ -195,4 +206,5 @@ object NativeFileScanner {
     private external fun setCustomSuPathNative(suPath: String?)
     private external fun getCurrentSuPathNative(): String?
     private external fun testSuAvailableNative(): Boolean
+    private external fun setMountMasterNative(useMountMaster: Boolean)
 }

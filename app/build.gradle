@@ -14,8 +14,8 @@ android {
         applicationId "com.tencent.weishi"
         minSdk 26
         targetSdk 36
-        versionCode 10
-        versionName "2.8"
+        versionCode 12
+        versionName "3.1"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         // 真机几乎均为 arm64；仅打包该 ABI 可明显减小 APK（x86 模拟器需 -PallEmbeddedAbis）
@@ -86,6 +86,10 @@ dependencies {
     implementation("androidx.compose.material:material-icons-core")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    // Apache Commons Compress: zip/tar/gz/bz2/xz/zstd/7z(read-only)
+    implementation(libs.commons.compress)
+    implementation(libs.tukaani.xz)
+    implementation(libs.zstd.jni)
     testImplementation libs.junit
     androidTestImplementation libs.androidx.junit
     androidTestImplementation libs.androidx.espresso.core
