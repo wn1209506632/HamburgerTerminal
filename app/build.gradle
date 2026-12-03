@@ -27,18 +27,18 @@ if (!releaseSigningReady) {
 }
 
 android {
-    namespace 'com.tencent.weishi'
-    compileSdk 36
-    ndkVersion "29.0.14206865"  // 使用最新的 NDK r29（由 SDK 目录解析，勿写死 ndkPath）
+    namespace = 'com.tencent.weishi'
+    compileSdk = 36
+    ndkVersion = "29.0.14206865"  // 使用最新的 NDK r29（由 SDK 目录解析，勿写死 ndkPath）
 
     defaultConfig {
-        applicationId "com.tencent.weishi"
-        minSdk 26
-        targetSdk 36
-        versionCode 12
-        versionName "3.1"
+        applicationId = "com.tencent.weishi"
+        minSdk = 26
+        targetSdk = 36
+        versionCode = 12
+        versionName = "3.1"
 
-        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // 真机几乎均为 arm64；仅打包该 ABI 可明显减小 APK（x86 模拟器需 -PallEmbeddedAbis）
         ndk {
             abiFilters 'arm64-v8a'
@@ -67,11 +67,11 @@ android {
 
     buildTypes {
         release {
-            minifyEnabled true
-            shrinkResources true
+            minifyEnabled = true
+            shrinkResources = true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             // 没有口令就保持未签名（AGP 允许 null），构建照样能过
-            signingConfig releaseSigningReady ? signingConfigs.release : null
+            signingConfig = releaseSigningReady ? signingConfigs.release : null
         }
     }
     compileOptions {
@@ -82,15 +82,15 @@ android {
         jvmTarget = '11'
     }
     buildFeatures {
-        compose true
-        buildConfig true
+        compose = true
+        buildConfig = true
     }
     
     // 配置 CMake（C++ 原生库）
     externalNativeBuild {
         cmake {
-            path file('src/main/cpp/CMakeLists.txt')
-            version '3.22.1'
+            path = file('src/main/cpp/CMakeLists.txt')
+            version = '3.22.1'
         }
     }
 }
