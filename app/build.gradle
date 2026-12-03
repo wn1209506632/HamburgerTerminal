@@ -109,6 +109,8 @@ dependencies {
     implementation project(':core:common')
     implementation project(':core:prefs')
     implementation project(':core:root')
+    implementation project(':core:termux')
+    implementation project(':core:terminal')
     implementation libs.androidx.core.ktx
     implementation libs.androidx.core.splashscreen
     implementation libs.androidx.lifecycle.runtime.ktx

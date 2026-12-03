@@ -1,4 +1,4 @@
-package com.tencent.weishi.termux
+package com.tencent.weishi.core.termux
 
 import android.content.ComponentName
 import android.content.Context
@@ -7,16 +7,19 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.tencent.weishi.core.prefs.TerminalPrefs
 
 /**
  * 通过 Termux 官方 [RUN_COMMAND](https://github.com/termux/termux-app/wiki/RUN_COMMAND-Intent)
  * 在 Termux 的 bash 环境中执行脚本（需已安装 Termux，且用户在 Termux 中开启 `allow-external-apps=true`，
  * 并在系统设置中授予本应用「在 Termux 环境中运行命令」权限）。
+ *
+ * 包名常量统一在 [TerminalPrefs.TERMUX_PACKAGE]（:core:prefs）：本模块单向依赖 :core:prefs，
+ * 常量放这里会让 :core:prefs 反过来依赖 :core:termux，形成环。
  */
 object TermuxRun {
     private const val TAG = "TermuxRun"
 
-    const val TERMUX_PACKAGE = "com.termux"
     private const val RUN_COMMAND_SERVICE = "com.termux.app.RunCommandService"
     private const val ACTION_RUN_COMMAND = "com.termux.RUN_COMMAND"
 
@@ -31,9 +34,9 @@ object TermuxRun {
     fun isInstalled(context: Context): Boolean = try {
         @Suppress("DEPRECATION")
         if (Build.VERSION.SDK_INT >= 33) {
-            context.packageManager.getPackageInfo(TERMUX_PACKAGE, PackageManager.PackageInfoFlags.of(0))
+            context.packageManager.getPackageInfo(TerminalPrefs.TERMUX_PACKAGE, PackageManager.PackageInfoFlags.of(0))
         } else {
-            context.packageManager.getPackageInfo(TERMUX_PACKAGE, 0)
+            context.packageManager.getPackageInfo(TerminalPrefs.TERMUX_PACKAGE, 0)
         }
         true
     } catch (_: PackageManager.NameNotFoundException) {
@@ -47,7 +50,7 @@ object TermuxRun {
     fun runScript(context: Context, workDir: String, scriptAbsolutePath: String): Boolean {
         if (!isInstalled(context)) return false
         val intent = Intent().apply {
-            component = ComponentName(TERMUX_PACKAGE, RUN_COMMAND_SERVICE)
+            component = ComponentName(TerminalPrefs.TERMUX_PACKAGE, RUN_COMMAND_SERVICE)
             action = ACTION_RUN_COMMAND
             putExtra(EXTRA_COMMAND_PATH, TERMUX_BASH)
             putExtra(EXTRA_ARGUMENTS, arrayOf(scriptAbsolutePath))

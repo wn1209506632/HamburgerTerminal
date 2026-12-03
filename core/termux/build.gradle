@@ -1,0 +1,44 @@
+// :core:termux —— Termux 集成（RUN_COMMAND Intent）与内置「类 Termux」运行时（bash + busybox 解压）。
+//
+// 这两个类原本在 :app 的 termux / embedded 包里，被 :app 的 file 包（ScriptRunDialog）和
+// terminal 包同时引用。拆出来是为了让后续 terminal 相关代码可以下沉到 :core:terminal，
+// 而不必把整个 :app 拖成依赖目标。
+//
+// 依赖方向（单向，无环）：
+//   :core:termux ──> :core:common / :core:prefs / :core:root
+// 其中 :core:prefs 只为了拿 TerminalPrefs.TERMUX_PACKAGE —— 包名常量统一放在 :core:prefs，
+// TermuxRun 反向引用，绝不把常量再放回 :core:termux 让 :core:prefs 反过来依赖本模块。
+//
+// assets 不搬：EmbeddedTermuxEnv 用 context.assets.open("embedded_termux/…") 读的是
+// 合并后的 :app assets（app/src/main/assets 不动，verifyEmbeddedAssets 也不动）。
+plugins {
+    alias(libs.plugins.android.library)
+    alias(libs.plugins.kotlin.android)
+}
+
+android {
+    namespace = 'com.tencent.weishi.core.termux'
+    compileSdk = 36
+
+    defaultConfig {
+        minSdk = 26
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+    kotlinOptions {
+        jvmTarget = '11'
+    }
+}
+
+dependencies {
+    implementation project(':core:common')
+    implementation project(':core:prefs')
+    // EmbeddedTermuxEnv 调 RootShell.isAvailable() / RootShell.chmod()
+    implementation project(':core:root')
+    // TermuxRun 用 ContextCompat.startForegroundService
+    implementation libs.androidx.core.ktx
+    // EmbeddedTermuxEnv.ensureExtracted 用 Dispatchers.IO + withContext
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+}

@@ -1,0 +1,56 @@
+// :core:terminal —— 终端 UI 与会话（ShellSession / TerminalScreen / TerminalPrefs 的 Compose 糖）。
+//
+// 从 :app 的 terminal 包整体搬来，只改 package 与 import。这样 :app 的 file 包
+// （DualPaneFileScreen / ScriptRunDialog）只依赖 :core:prefs 的 TerminalPrefs，
+// 不再被迫看到 Compose 终端界面 —— fs → terminal 的依赖（C3）由此断开。
+//
+// 依赖方向（单向，无环）：
+//   :core:terminal ──> :core:common / :core:prefs / :core:root / :core:res / :core:termux / :designsystem
+//
+// R 一律用 :core:res 的 R（com.tencent.weishi.core.res.R）：TerminalScreen 里 14 处
+// R.string.terminal_* / R.string.ok 在 :core:res 都有同名副本，:app 的副本保留不动。
+plugins {
+    alias(libs.plugins.android.library)
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
+}
+
+android {
+    namespace = 'com.tencent.weishi.core.terminal'
+    compileSdk = 36
+
+    defaultConfig {
+        minSdk = 26
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+    kotlinOptions {
+        jvmTarget = '11'
+    }
+    buildFeatures {
+        // library 模块必须与 kotlin-compose 插件同时开启，缺一个就报 Compose Compiler 错误
+        compose = true
+    }
+}
+
+dependencies {
+    implementation project(':core:common')
+    implementation project(':core:prefs')
+    implementation project(':core:root')
+    implementation project(':core:res')
+    implementation project(':core:termux')
+    implementation project(':designsystem')
+
+    implementation platform(libs.androidx.compose.bom)
+    implementation libs.androidx.compose.ui
+    implementation libs.androidx.compose.ui.graphics
+    implementation libs.androidx.compose.material3
+    // BasicTextField / clickable / verticalScroll / imePadding 来自 foundation
+    implementation("androidx.compose.foundation:foundation")
+    // Icons.AutoMirrored.Filled.ArrowBack
+    implementation("androidx.compose.material:material-icons-core")
+    // TerminalScreen 用 delay / withContext / Dispatchers
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+}

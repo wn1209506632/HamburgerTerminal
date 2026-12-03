@@ -1,4 +1,4 @@
-package com.tencent.weishi.terminal
+package com.tencent.weishi.core.terminal
 
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -55,10 +55,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.tencent.weishi.R
-import com.tencent.weishi.embedded.EmbeddedTermuxEnv
-import com.tencent.weishi.core.root.RootShell
 import com.tencent.weishi.core.common.ShellEscape
+import com.tencent.weishi.core.prefs.TerminalPrefs
+import com.tencent.weishi.core.res.R
+import com.tencent.weishi.core.root.RootShell
+import com.tencent.weishi.core.termux.EmbeddedTermuxEnv
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -241,7 +242,7 @@ private fun buildRunPendingPathCommand(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TerminalScreen(
-    prefs: TerminalPreferences,
+    prefs: TerminalPrefs,
     initialCwd: String,
     pendingScriptPath: String = "",
     runScriptAsRoot: Boolean = false,

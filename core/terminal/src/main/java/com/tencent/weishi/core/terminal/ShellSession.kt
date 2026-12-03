@@ -1,4 +1,4 @@
-package com.tencent.weishi.terminal
+package com.tencent.weishi.core.terminal
 
 import android.os.Environment
 import com.tencent.weishi.core.root.RootShell

@@ -1,4 +1,4 @@
-package com.tencent.weishi.embedded
+package com.tencent.weishi.core.termux
 
 import android.content.Context
 import com.tencent.weishi.core.root.RootShell

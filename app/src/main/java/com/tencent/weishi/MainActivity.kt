@@ -33,8 +33,8 @@ import com.tencent.weishi.file.FileLister
 import com.tencent.weishi.file.DualPaneViewModel
 import com.tencent.weishi.file.EditableTextFiles
 import com.tencent.weishi.core.prefs.AppSettings
-import com.tencent.weishi.terminal.TerminalPreferences
-import com.tencent.weishi.terminal.TerminalScreen
+import com.tencent.weishi.core.prefs.TerminalPrefs
+import com.tencent.weishi.core.terminal.TerminalScreen
 import com.tencent.weishi.designsystem.MiniDualFileTheme
 import com.tencent.weishi.core.common.AppLog
 
@@ -80,7 +80,7 @@ class MainActivity : ComponentActivity() {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     val navController = rememberNavController()
                     val vm: DualPaneViewModel = viewModel()
-                    val terminalPrefs = remember { TerminalPreferences(applicationContext) }
+                    val terminalPrefs = remember { TerminalPrefs(applicationContext) }
 
                     // 首帧渲染完成 → 关闭 splash
                     var firstFrameDone by remember { mutableStateOf(false) }

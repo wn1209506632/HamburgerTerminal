@@ -82,7 +82,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import com.tencent.weishi.R
 import com.tencent.weishi.core.prefs.AppSettings
 import com.tencent.weishi.core.root.RootShell
-import com.tencent.weishi.terminal.TerminalPreferences
+import com.tencent.weishi.core.prefs.TerminalPrefs
 import com.tencent.weishi.designsystem.MtDivider
 import com.tencent.weishi.designsystem.MtFolderAccent
 import com.tencent.weishi.designsystem.MtLightBackground
@@ -114,7 +114,7 @@ import java.io.File
 fun DualPaneFileScreen(
     vm: DualPaneViewModel,
     settings: AppSettings,
-    terminalPrefs: TerminalPreferences,
+    terminalPrefs: TerminalPrefs,
     darkTheme: Boolean,
     onDarkThemeChange: (Boolean) -> Unit,
     onOpenTerminal: (cwd: String, scriptPath: String?, runAsRoot: Boolean, extensionEnv: Boolean) -> Unit,
