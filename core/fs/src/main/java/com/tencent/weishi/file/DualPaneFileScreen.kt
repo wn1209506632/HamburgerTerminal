@@ -94,6 +94,8 @@ import com.tencent.weishi.designsystem.appColors
 import com.tencent.weishi.file.search.FileQuery
 import com.tencent.weishi.file.search.filter as filterItems
 import com.tencent.weishi.file.ui.FilterBar
+import com.tencent.weishi.file.ui.SearchDialog
+import com.tencent.weishi.file.ui.SearchResultSheet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
@@ -149,6 +151,9 @@ fun DualPaneFileScreen(
     var extractDialogFile by remember { mutableStateOf<File?>(null) }
     var dialogEditPath by remember { mutableStateOf(false) }
     var scriptRunDialogFile by remember { mutableStateOf<File?>(null) }
+    // P3-B2b：搜索对话框 + 结果页（与 B2a 的内联过滤条并存，互不替代）
+    var searchDialogOpen by remember { mutableStateOf(false) }
+    var searchSheetOpen by remember { mutableStateOf(false) }
 
     fun openFileEntry(f: File) {
         when {
@@ -529,9 +534,19 @@ fun DualPaneFileScreen(
                                     overflowOpen = false
                                     onOpenTerminal(vm.currentDir(vm.activePane).absolutePath, null, true, false)
                                 })
+                                DropdownMenuItem(text = { Text(stringResource(R.string.menu_search_dialog)) }, onClick = {
+                                    overflowOpen = false
+                                    // P3-B2b：MT 入口 —— 弹搜索对话框（表达式 / 子目录 / 大小 / 内容）
+                                    searchDialogOpen = true
+                                })
+                                DropdownMenuItem(text = { Text(stringResource(R.string.menu_search_last)) }, onClick = {
+                                    overflowOpen = false
+                                    // 回看上次搜索结果（VM 内存态，冷启动后置灰）
+                                    searchSheetOpen = true
+                                }, enabled = vm.searchView != null)
                                 DropdownMenuItem(text = { Text(stringResource(R.string.menu_search)) }, onClick = {
                                     overflowOpen = false
-                                    // P3-B2a：不再弹搜索对话框，直接唤出内联过滤条
+                                    // P3-B2a：内联过滤条 —— 只筛当前目录已列出的项，不扫盘
                                     vm.openFilter()
                                 })
                                 DropdownMenuItem(text = { Text(stringResource(R.string.menu_refresh)) }, onClick = {
@@ -781,6 +796,38 @@ fun DualPaneFileScreen(
         propsRefreshTick = propsRefreshTick,
         onDarkThemeChange = onDarkThemeChange
     )
+
+    // ── P3-B2b 搜索：对话框 → 结果页 ──
+    // 搜索起点固定为「按下搜索时」活动栏的目录：结果页里回看时仍显示这个路径。
+    if (searchDialogOpen) {
+        SearchDialog(
+            rootPath = vm.currentDir(vm.activePane).absolutePath,
+            initial = vm.searchView?.spec,
+            onDismiss = { searchDialogOpen = false },
+            onSearch = { spec ->
+                searchDialogOpen = false
+                vm.startSearch(vm.currentDir(vm.activePane).absolutePath, spec)
+                searchSheetOpen = true
+            }
+        )
+    }
+
+    val searchView = vm.searchView
+    if (searchSheetOpen && searchView != null) {
+        SearchResultSheet(
+            rootPath = searchView.rootPath,
+            results = searchView.results,
+            running = searchView.running,
+            scanned = searchView.scanned,
+            onOpen = { result ->
+                vm.revealSearchResult(vm.activePane, result.path)
+                searchSheetOpen = false
+                refresh()
+            },
+            onCancel = { vm.cancelSearch() },
+            onDismiss = { searchSheetOpen = false }
+        )
+    }
 }
 
 @Composable

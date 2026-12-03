@@ -25,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -42,6 +43,17 @@ import com.tencent.weishi.core.prefs.TerminalPrefs
 import com.tencent.weishi.core.terminal.TerminalScreen
 import com.tencent.weishi.designsystem.MiniDualFileTheme
 import com.tencent.weishi.core.common.AppLog
+import com.tencent.weishi.file.search.FileSearchEngine
+import com.tencent.weishi.file.search.SearchProgress
+import com.tencent.weishi.file.search.SearchSpec
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
 private const val TAG = "MainActivity"
@@ -330,14 +342,17 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        val path = getPathFromUri(uri) ?: return
-        val roots = externalAllowedRoots()
-        if (!ExternalPathGuard.isAllowed(path, roots)) {
-            AppLog.w(TAG, "Rejected external path outside allowed roots: $path")
-            return
+        // 路径解析要读盘（兜底还会按文件名扫存储），一律扔到 IO：
+        // 旧实现在 onCreate 主线程串行跑 14 个目录的 `su find`，最坏 140s 直接 ANR。
+        lifecycleScope.launch {
+            val path = withContext(Dispatchers.IO) { getPathFromUri(uri) } ?: return@launch
+            val roots = externalAllowedRoots()
+            if (!ExternalPathGuard.isAllowed(path, roots)) {
+                AppLog.w(TAG, "Rejected external path outside allowed roots: $path")
+                return@launch
+            }
+            externalPathState.value = Pair(path, shouldLocateFile)
         }
-
-        externalPathState.value = Pair(path, shouldLocateFile)
     }
 
     /** 启动方包名；取不到（shell/adb、系统内部）返回 null */
@@ -415,7 +430,7 @@ class MainActivity : ComponentActivity() {
      * 旧逻辑已删除——那正是外部 Intent 借 root 枚举 /data 的入口）。
      * 任何候选路径都必须通过 [ExternalPathGuard] 白名单才可能返回。
      */
-    private fun getPathFromUri(uri: android.net.Uri): String? {
+    private suspend fun getPathFromUri(uri: android.net.Uri): String? {
         AppLog.d(TAG, "Processing URI (scheme: ${uri.scheme})")
         if (uri.scheme != "content") {
             AppLog.w(TAG, "Rejected URI scheme: ${uri.scheme}")
@@ -447,7 +462,7 @@ class MainActivity : ComponentActivity() {
                     if (nameIndex != -1) {
                         val fileName = it.getString(nameIndex)
                         if (!fileName.isNullOrBlank()) {
-                            accept(searchFileWithRoot(fileName))?.let { found -> return found }
+                            accept(findFileByName(fileName))?.let { found -> return found }
                         }
                     }
                 }
@@ -459,13 +474,13 @@ class MainActivity : ComponentActivity() {
                 accept(cleanPath)?.let { found -> return found }
                 if (!java.io.File(cleanPath).exists()) {
                     // 方法3: 用文件名在存储根下搜索
-                    accept(searchFileWithRoot(java.io.File(cleanPath).name))?.let { found -> return found }
+                    accept(findFileByName(java.io.File(cleanPath).name))?.let { found -> return found }
                 }
             }
 
             // 方法4: 尝试从 URI 的最后一段获取文件名
             uri.lastPathSegment?.takeIf { it.contains(".") }?.let { segment ->
-                accept(searchFileWithRoot(segment))?.let { found -> return found }
+                accept(findFileByName(segment))?.let { found -> return found }
             }
 
             null
@@ -527,63 +542,50 @@ class MainActivity : ComponentActivity() {
     }
     
     /**
-     * 使用 Root 权限搜索文件
-     * 在常见目录中搜索指定文件名
+     * 按文件名在允许的存储根下定位文件（外部 Intent 的兜底路径）。
+     *
+     * 旧实现是「14 个目录 × 10s 串行 `su find`、在 onCreate 主线程跑」，最坏 140s；
+     * 现在改成 [FileSearchEngine] 的 Flow：
+     *  - 遍历 `flowOn(Dispatchers.IO)`，主线程只等结果；
+     *  - 命中即停（`take` + `first` 语义），不用跑满整棵树；
+     *  - 每个存储根 [SEARCH_TIMEOUT_MS] 超时，最坏耗时有上界；
+     *  - 目录 Java 读得到就走 walkTopDown，读不到才走 RootShell。
+     *
+     * 调用方必须是协程（见 [handleExternalIntent]），且已经在 IO 上。
      */
-    private fun searchFileWithRoot(fileName: String): String? {
-        if (!com.tencent.weishi.core.root.RootShell.isAvailable()) {
-            return null
-        }
-        
-        try {
-            // 搜索常见目录（包括微信目录）
-            val searchDirs = listOf(
-                // 微信下载目录（优先搜索）
-                "/storage/emulated/0/Android/data/com.tencent.mm/MicroMsg/Download",
-                "/storage/emulated/0/tencent/MicroMsg/Download",
-                "/storage/emulated/0/tencent/MicroMsg/WeiXin",
-                // 常规下载目录
-                "/storage/emulated/0/Download",
-                "/storage/emulated/0/Documents",
-                "/storage/emulated/0/DCIM",
-                "/storage/emulated/0/Pictures",
-                "/storage/emulated/0/Movies",
-                "/storage/emulated/0/Music",
-                // 其他微信可能的位置
-                "/storage/emulated/0/tencent",
-                "/storage/emulated/0/Android/data/com.tencent.mm",
-                // 根目录（最后搜索）
-                "/storage/emulated/0",
-                "/sdcard/Download",
-                "/sdcard"
-            )
-            
-            val quotedName = com.tencent.weishi.core.root.RootShell.shellSingleQuote(fileName)
-            
-            for (dir in searchDirs) {
-                val quotedDir = com.tencent.weishi.core.root.RootShell.shellSingleQuote(dir)
-                // 微信目录搜索深度更大
-                val maxDepth = if (dir.contains("tencent") || dir.contains("MicroMsg")) 5 else 3
-                val cmd = "find $quotedDir -maxdepth $maxDepth -name $quotedName -type f 2>/dev/null | head -1"
-                val result = com.tencent.weishi.core.root.RootShell.execSu(cmd, 10000L)
-                
-                val foundPath = result.stdout.trim()
-                if (foundPath.isNotEmpty() && !foundPath.startsWith("find:")) {
-                    AppLog.d("MainActivity", "✓ Found file: $foundPath")
-                    return foundPath
-                }
+    private suspend fun findFileByName(fileName: String): String? {
+        if (fileName.isBlank()) return null
+        val spec = SearchSpec(pattern = fileName, recursive = true)
+        for (root in externalAllowedRoots()) {
+            val effective = if (root.canRead()) spec else spec.copy(useRoot = true)
+            val candidates = withTimeoutOrNull(SEARCH_TIMEOUT_MS) {
+                FileSearchEngine.search(root.absolutePath, effective)
+                    .filterIsInstance<SearchProgress.Found>()
+                    .map { it.result }
+                    .take(SEARCH_CANDIDATE_LIMIT)
+                    .toList()
+            }.orEmpty()
+            candidates.firstOrNull { it.name.equals(fileName, ignoreCase = true) }?.let {
+                AppLog.d(TAG, "Located by name: ${it.path}")
+                return it.path
             }
-            
-            AppLog.w("MainActivity", "File not found: $fileName")
-            return null
-        } catch (e: Exception) {
-            AppLog.e("MainActivity", "Error searching file with root", e)
-            return null
+            candidates.firstOrNull()?.let {
+                AppLog.d(TAG, "Located by fuzzy name: ${it.path}")
+                return it.path
+            }
         }
+        AppLog.w(TAG, "File not found by name: $fileName")
+        return null
     }
 
     companion object {
         private const val ROUTE_FILES = "files"
         private const val ROUTE_APK = "apk_extract"
+
+        /** 单个存储根按名定位的上限（毫秒）；外部 Intent 不能无限等 */
+        private const val SEARCH_TIMEOUT_MS = 8_000L
+
+        /** 一次最多看多少条候选（够判断「有没有同名文件」，不用扫完全树） */
+        private const val SEARCH_CANDIDATE_LIMIT = 20
     }
 }

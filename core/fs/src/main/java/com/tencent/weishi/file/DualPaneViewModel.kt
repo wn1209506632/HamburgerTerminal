@@ -8,13 +8,36 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import com.tencent.weishi.core.common.AppLog
 import com.tencent.weishi.core.prefs.AppSettings
+import com.tencent.weishi.file.search.FileSearchEngine
+import com.tencent.weishi.file.search.SearchProgress
+import com.tencent.weishi.file.search.SearchResult
+import com.tencent.weishi.file.search.SearchSpec
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.io.File
 import java.util.ArrayDeque
 
 private const val TAG = "DualPaneViewModel"
+
+/**
+ * 搜索页的内存态（P3-B2b）。放 VM 而不是 Composable 局部状态：
+ * 旋转屏幕 / 切后台回来时结果还在，不会因为重组把用户刚等出来的列表清空。
+ */
+data class SearchViewState(
+    val rootPath: String = "",
+    val spec: SearchSpec? = null,
+    val results: List<SearchResult> = emptyList(),
+    val scanned: Int = 0,
+    val running: Boolean = false
+)
 
 /**
  * 双栏路径、浏览器式前进/后退栈、选中项与跨栏传输。
@@ -67,6 +90,95 @@ class DualPaneViewModel : ViewModel() {
     /** 外部调用：强制刷新当前文件列表（不改变目录） */
     fun requestRefresh() {
         refreshTrigger++
+    }
+
+    // ── P3-B2b 搜索（对话框 → 结果页）────────────────────────────────────────
+
+    /** 当前 / 上次搜索的状态；null = 从未搜索过（菜单里「上次搜索结果」置灰） */
+    var searchView by mutableStateOf<SearchViewState?>(null)
+        private set
+
+    /** 搜索协程只在 VM 自己的作用域里跑：离开文件页不打断，onCleared 才取消 */
+    private val searchScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private var searchJob: Job? = null
+
+    /**
+     * 增量结果缓冲。
+     * 每条 Found 都往 UI 状态里塞会触发上万次重组；这里先攒在 ArrayList，
+     * 每 [SEARCH_PUBLISH_EVERY] 条才 publish 一次副本（取消/结束时再补一次终态）。
+     */
+    private val searchAccumulator = ArrayList<SearchResult>()
+
+    /**
+     * 发起搜索（会先取消上一次）。
+     *
+     * 真正的遍历在 [FileSearchEngine] 里 `flowOn(Dispatchers.IO)`，这里只收集事件：
+     * 主线程永远只做「把结果拼进状态」，不做目录 IO —— 拖动界面不会卡。
+     */
+    fun startSearch(root: String, spec: SearchSpec) {
+        searchJob?.cancel()
+        searchAccumulator.clear()
+        searchView = SearchViewState(rootPath = root, spec = spec, running = true)
+        searchJob = searchScope.launch {
+            try {
+                FileSearchEngine.search(root, spec).collect { progress ->
+                    val current = searchView ?: return@collect
+                    when (progress) {
+                        is SearchProgress.Found -> {
+                            searchAccumulator.add(progress.result)
+                            if (searchAccumulator.size % SEARCH_PUBLISH_EVERY == 0) {
+                                searchView = current.copy(results = ArrayList(searchAccumulator))
+                            }
+                        }
+                        is SearchProgress.Scanned -> {
+                            searchView = current.copy(
+                                results = ArrayList(searchAccumulator),
+                                scanned = progress.scanned
+                            )
+                        }
+                        is SearchProgress.Finished -> {
+                            searchView = current.copy(
+                                results = ArrayList(searchAccumulator),
+                                scanned = maxOf(current.scanned, searchAccumulator.size),
+                                running = false
+                            )
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                searchView = searchView?.copy(results = ArrayList(searchAccumulator), running = false)
+                throw e
+            }
+        }
+    }
+
+    /** 用户按「取消」：立刻停住遍历，保留已命中的结果 */
+    fun cancelSearch() {
+        val view = searchView ?: return
+        searchJob?.cancel()
+        searchJob = null
+        searchView = view.copy(results = ArrayList(searchAccumulator), running = false)
+    }
+
+    /** 结果页点击：跳到文件所在目录并选中它（文件夹则直接进入） */
+    fun revealSearchResult(pane: Int, path: String) {
+        val file = File(path)
+        val targetDir = if (file.isDirectory) file else (file.parentFile ?: return)
+        jumpTo(pane, targetDir)
+        if (!file.isDirectory) {
+            when (pane) {
+                0 -> leftSelection = setOf(file)
+                1 -> rightSelection = setOf(file)
+            }
+        }
+        refreshTrigger++
+    }
+
+    override fun onCleared() {
+        searchJob?.cancel()
+        searchScope.cancel()
+        super.onCleared()
     }
 
     var leftDir by mutableStateOf(defaultRoot())
@@ -445,6 +557,9 @@ class DualPaneViewModel : ViewModel() {
         if (pane == 0) leftForward.isNotEmpty() else rightForward.isNotEmpty()
 
     companion object {
+        /** 每命中多少条才 publish 一次结果快照（减少重组） */
+        private const val SEARCH_PUBLISH_EVERY = 24
+
         fun defaultRoot(): File {
             val ext = Environment.getExternalStorageDirectory()
             return when {

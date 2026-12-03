@@ -60,6 +60,32 @@
     <string name="menu_more">更多</string>
     <string name="menu_refresh">刷新</string>
     <string name="menu_search">搜索过滤</string>
+    <!-- P3-B2b：MT 风格搜索对话框 + 结果页 -->
+    <string name="menu_search_dialog">搜索</string>
+    <string name="menu_search_last">上次搜索结果</string>
+    <string name="search_title">搜索</string>
+    <string name="search_location">搜索位置：%1$s</string>
+    <string name="search_name_label">文件名</string>
+    <string name="search_name_hint">支持 * ? 通配符，如 *.apk</string>
+    <string name="search_subdir">搜索子目录</string>
+    <string name="search_size_filter">按文件大小过滤</string>
+    <string name="search_size_min">最小</string>
+    <string name="search_size_max">最大</string>
+    <string name="search_size_hint">如 10M / 1K-10M / &gt;10M</string>
+    <string name="search_size_invalid">大小格式无效：支持 10M、1K-10M、&gt;10M</string>
+    <string name="search_content_filter">文件内容包含</string>
+    <string name="search_content_hint">输入关键字</string>
+    <string name="search_case_sensitive">区分大小写</string>
+    <string name="search_start">搜索</string>
+    <string name="search_cancel">取消</string>
+    <string name="search_close">关闭</string>
+    <string name="search_results_title">搜索结果</string>
+    <string name="search_results_count">%1$d 个结果</string>
+    <string name="search_results_empty">没有匹配的结果</string>
+    <string name="search_scanning">搜索中… 已检查 %1$d 项</string>
+    <string name="search_last_empty">还没有搜索记录</string>
+    <string name="search_dir_tag">文件夹</string>
+
     <!-- P3-B2a：内联过滤条 -->
     <string name="filter_hint">过滤文件名（* ? .后缀 ! 排除）</string>
     <string name="filter_empty">没有匹配的文件</string>
