@@ -175,7 +175,7 @@ internal fun ScriptRunDialog(
                         onClick = {
                             // 必须 root 的路径：无权时直接拦下，绝不放行到终端里只吐一行 Permission denied
                             if (rootRequired && rootAvailable == false) {
-                                Toast.makeText(context, R.string.script_root_required, Toast.LENGTH_LONG).show()
+                                toastErrorWithSub(context, context.getString(R.string.script_root_required), R.string.error_root_sub)
                                 return@TextButton
                             }
                             uiScope.launch {
@@ -184,12 +184,14 @@ internal fun ScriptRunDialog(
                                         ?: withContext(Dispatchers.IO) { RootShell.isAvailable() }
                                     rootAvailable = ok
                                     if (!ok) {
-                                        Toast.makeText(
+                                        toastErrorWithSub(
                                             context,
-                                            if (rootRequired) R.string.script_root_required
-                                            else R.string.script_root_unavailable,
-                                            Toast.LENGTH_LONG
-                                        ).show()
+                                            context.getString(
+                                                if (rootRequired) R.string.script_root_required
+                                                else R.string.script_root_unavailable
+                                            ),
+                                            R.string.error_root_sub
+                                        )
                                         return@launch
                                     }
                                     withContext(Dispatchers.IO) { RootShell.suInteractiveArgv() }

@@ -24,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import com.tencent.weishi.core.res.R
 import com.tencent.weishi.designsystem.Space
 import com.tencent.weishi.designsystem.TouchMin
@@ -98,18 +99,37 @@ fun SearchResultSheet(
                         .fillMaxWidth()
                         .padding(top = Space.x2)
                 )
+                // 进度区副行：趣味句只做第二行，进度条与已检查数才是功能信息
+                Text(
+                    text = stringResource(R.string.search_running_sub),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.textTertiary,
+                    modifier = Modifier.padding(top = Space.x1)
+                )
             }
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth().padding(top = Space.x2)) {
                 if (results.isEmpty()) {
-                    Text(
-                        text = stringResource(
-                            if (running) R.string.search_scanning else R.string.search_results_empty
-                        ),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = c.textTertiary,
-                        modifier = Modifier.align(Alignment.Center)
-                    )
+                    Column(
+                        modifier = Modifier.align(Alignment.Center).padding(horizontal = Space.x4),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = stringResource(
+                                if (running) R.string.search_scanning else R.string.search_empty_title
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (running) c.textTertiary else c.textSecondary
+                        )
+                        if (!running) {
+                            Text(
+                                text = stringResource(R.string.search_empty_sub),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = c.textTertiary,
+                                modifier = Modifier.padding(top = 6.dp)
+                            )
+                        }
+                    }
                 } else {
                     LazyColumn(modifier = Modifier.fillMaxSize()) {
                         items(results, key = { it.path }) { item ->

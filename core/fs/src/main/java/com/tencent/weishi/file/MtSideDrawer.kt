@@ -189,6 +189,7 @@ internal fun MtSideDrawerContent(
             // ── 本地 ──
             SectionHeader(
                 title = stringResource(R.string.drawer_section_local),
+                subtitle = stringResource(R.string.drawer_storage_group),
                 expanded = localOpen,
                 onToggle = { localOpen = !localOpen },
             )
@@ -314,7 +315,8 @@ internal fun MtSideDrawerContent(
 private fun SectionHeader(
     title: String,
     expanded: Boolean,
-    onToggle: () -> Unit
+    onToggle: () -> Unit,
+    subtitle: String? = null
 ) {
     val c = MaterialTheme.appColors
     val rotation by animateFloatAsState(if (expanded) 90f else 0f, label = "sectionChevron")
@@ -335,13 +337,22 @@ private fun SectionHeader(
                 .clip(RoundedCornerShape(2.dp))
                 .background(if (expanded) c.accent else Color.Transparent)
         )
-        Text(
-            text = title,
-            color = c.textPrimary,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.weight(1f)
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = c.textPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            // 分组副标题：原词仍作主标题，这里只是小一号的次要说明
+            subtitle?.let {
+                Text(
+                    text = it,
+                    color = c.textTertiary,
+                    style = MaterialTheme.typography.labelSmall
+                )
+            }
+        }
         Icon(
             imageVector = Icons.Default.KeyboardArrowDown,
             contentDescription = null,

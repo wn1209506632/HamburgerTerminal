@@ -2,6 +2,7 @@ package com.tencent.weishi.file.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -72,8 +73,9 @@ fun FilterBar(
         keyboard?.show()
     }
 
+    Column(modifier = modifier.fillMaxWidth()) {
     Row(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = Space.x2, vertical = Space.x2)
             .background(color = c.surfaceContainer, shape = RoundedCornerShape(Radius.md))
@@ -126,6 +128,16 @@ fun FilterBar(
                 modifier = Modifier.size(FilterIconSize)
             )
         }
+    }
+    // 过滤空态副文案：0/12 已经说明没命中，这里只补一句，不抢主行
+    if (matchedCount == 0 && totalCount > 0) {
+        Text(
+            text = stringResource(R.string.filter_empty_sub),
+            style = MaterialTheme.typography.labelSmall,
+            color = c.warning,
+            modifier = Modifier.padding(start = Space.x4, bottom = Space.x1)
+        )
+    }
     }
 }
 

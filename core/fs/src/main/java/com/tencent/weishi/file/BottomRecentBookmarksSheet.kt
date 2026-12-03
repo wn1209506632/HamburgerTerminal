@@ -70,6 +70,39 @@ internal fun BottomRecentBookmarksSheetContent(
             )
         }
         HorizontalDivider()
+        // 书签分组副标题：主标题还是「书签」页签，这里只补一句
+        if (tab == 1) {
+            Text(
+                text = stringResource(R.string.drawer_bookmarks_group),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 16.dp, top = 6.dp)
+            )
+        }
+        if (paths.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = stringResource(
+                        if (tab == 1) R.string.bookmarks_empty_title else R.string.recent_empty_title
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (tab == 1) {
+                    Text(
+                        text = stringResource(R.string.bookmarks_empty_sub),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                }
+            }
+        } else {
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
@@ -158,6 +191,7 @@ internal fun BottomRecentBookmarksSheetContent(
                 }
                 HorizontalDivider(color = Color(0x11000000))
             }
+        }
         }
         Box(
             modifier = Modifier

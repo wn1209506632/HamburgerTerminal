@@ -637,7 +637,11 @@ object IntentOpen {
         return try {
             // 检查文件
             if (!file.exists() && !verifyFileWithRoot(file.absolutePath)) {
-                Toast.makeText(context, "文件不存在", Toast.LENGTH_SHORT).show()
+                toastErrorWithSub(
+                    context,
+                    context.getString(R.string.error_missing_title, file.absolutePath),
+                    R.string.error_missing_sub
+                )
                 return false
             }
             

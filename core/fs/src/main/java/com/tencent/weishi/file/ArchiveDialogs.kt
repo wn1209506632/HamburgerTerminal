@@ -150,6 +150,13 @@ fun CompressDialog(
                             .fillMaxWidth()
                             .padding(top = 16.dp)
                     )
+                    // 进度副行：进度条继续说「在打包」，这里只补一句
+                    Text(
+                        text = stringResource(R.string.archive_packing_sub),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
                 }
             }
         },
@@ -163,7 +170,7 @@ fun CompressDialog(
                     // Android 11+ 预检查：未获授"所有文件访问权限"时直接引导用户去设置页
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
                         && !Environment.isExternalStorageManager()) {
-                        Toast.makeText(context, R.string.storage_permission_required, Toast.LENGTH_LONG).show()
+                        toastErrorWithSub(context, context.getString(R.string.storage_permission_required), R.string.error_permission_sub)
                         onRequestStorageAccess()
                         return@TextButton
                     }
@@ -185,7 +192,7 @@ fun CompressDialog(
                             Toast.makeText(context, R.string.error_binary_missing, Toast.LENGTH_LONG).show()
                         } catch (e: RootExecuteException) {
                             processing = false
-                            Toast.makeText(context, R.string.error_root_failed, Toast.LENGTH_LONG).show()
+                            toastErrorWithSub(context, context.getString(R.string.error_root_failed), R.string.error_root_sub)
                         } catch (e: Exception) {
                             processing = false
                             AppLog.e("ArchiveDialog", "Unexpected error", e)
@@ -280,6 +287,13 @@ fun ExtractDialog(
                             .fillMaxWidth()
                             .padding(top = 16.dp)
                     )
+                    // 进度副行：进度条上说「在解包」，这里只补一句
+                    Text(
+                        text = stringResource(R.string.archive_unpacking_sub),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
                 }
             }
         },
@@ -293,7 +307,7 @@ fun ExtractDialog(
                     // Android 11+ 预检查：未获授"所有文件访问权限"时直接引导用户去设置页
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
                         && !Environment.isExternalStorageManager()) {
-                        Toast.makeText(context, R.string.storage_permission_required, Toast.LENGTH_LONG).show()
+                        toastErrorWithSub(context, context.getString(R.string.storage_permission_required), R.string.error_permission_sub)
                         onRequestStorageAccess()
                         return@TextButton
                     }
@@ -312,13 +326,13 @@ fun ExtractDialog(
                             }
                         } catch (e: InsufficientWritePermissionException) {
                             processing = false
-                            Toast.makeText(context, R.string.extract_failed_permission, Toast.LENGTH_LONG).show()
+                            toastErrorWithSub(context, context.getString(R.string.extract_failed_permission), R.string.error_permission_sub)
                         } catch (e: MissingBinaryException) {
                             processing = false
                             Toast.makeText(context, R.string.error_binary_missing, Toast.LENGTH_LONG).show()
                         } catch (e: RootExecuteException) {
                             processing = false
-                            Toast.makeText(context, R.string.error_root_failed, Toast.LENGTH_LONG).show()
+                            toastErrorWithSub(context, context.getString(R.string.error_root_failed), R.string.error_root_sub)
                         } catch (e: Exception) {
                             processing = false
                             AppLog.e("ArchiveDialog", "Unexpected error", e)

@@ -128,7 +128,7 @@ fun ArchiveBrowserPane(
             } catch (e: InsufficientWritePermissionException) {
                 busy = false
                 selection = emptySet()
-                Toast.makeText(context, R.string.extract_failed_permission, Toast.LENGTH_LONG).show()
+                toastErrorWithSub(context, context.getString(R.string.extract_failed_permission), R.string.error_permission_sub)
             } catch (e: MissingBinaryException) {
                 busy = false
                 selection = emptySet()
@@ -136,7 +136,7 @@ fun ArchiveBrowserPane(
             } catch (e: RootExecuteException) {
                 busy = false
                 selection = emptySet()
-                Toast.makeText(context, R.string.error_root_failed, Toast.LENGTH_LONG).show()
+                toastErrorWithSub(context, context.getString(R.string.error_root_failed), R.string.error_root_sub)
             } catch (e: Exception) {
                 busy = false
                 selection = emptySet()
@@ -163,7 +163,7 @@ fun ArchiveBrowserPane(
             } catch (e: InsufficientWritePermissionException) {
                 busy = false
                 selection = emptySet()
-                Toast.makeText(context, R.string.extract_failed_permission, Toast.LENGTH_LONG).show()
+                toastErrorWithSub(context, context.getString(R.string.extract_failed_permission), R.string.error_permission_sub)
             } catch (e: MissingBinaryException) {
                 busy = false
                 selection = emptySet()
@@ -171,7 +171,7 @@ fun ArchiveBrowserPane(
             } catch (e: RootExecuteException) {
                 busy = false
                 selection = emptySet()
-                Toast.makeText(context, R.string.error_root_failed, Toast.LENGTH_LONG).show()
+                toastErrorWithSub(context, context.getString(R.string.error_root_failed), R.string.error_root_sub)
             } catch (e: Exception) {
                 busy = false
                 selection = emptySet()

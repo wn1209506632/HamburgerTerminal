@@ -243,4 +243,74 @@
     <string name="error_binary_missing">缺少必要的解压工具，请确认设备已安装 7z 或 busybox</string>
     <string name="error_root_failed">Root 命令执行失败，请检查 Root 权限</string>
     <string name="error_archive_corrupted">压缩包已损坏，无法完成操作</string>
+
+    <!-- ═══════════════════════════════════════════════════════════════════
+         P3-COPY：文案表（COPY-DECK）落地
+         规矩：功能信息在主 key，趣味句只在 _sub，渲染为第二行次要色小字。
+         ═══════════════════════════════════════════════════════════════════ -->
+    <string name="nav_subtitle">你的文件，你的配方。</string>
+
+    <!-- 空文件夹 -->
+    <string name="empty_folder_title">这个文件夹是空的</string>
+    <string name="empty_folder_sub">这里比汉堡还空。</string>
+
+    <!-- 列表加载 -->
+    <string name="loading_list_sub">正在翻找薯条……</string>
+
+    <!-- 搜索中 / 搜索无结果 -->
+    <string name="search_running_sub">在面粉里找芝麻……</string>
+    <string name="search_empty_title">没有找到文件</string>
+    <string name="search_empty_sub">名字不对，或者真没有。</string>
+
+    <!-- 过滤无匹配 -->
+    <string name="filter_empty_sub">筛过了，一个都没剩。</string>
+
+    <!-- 删除 / 移动确认：主行只放硬件信息，玩笑只许在副行 -->
+    <string name="confirm_delete_title">删除这 %1$d 个文件？</string>
+    <string name="confirm_delete_sub">确定扔掉？垃圾桶不会帮你找回。</string>
+    <string name="confirm_move_title">移动这 %1$d 个文件？</string>
+    <string name="confirm_move_sub">搬到另一片面包上。</string>
+    <string name="delete_running">正在删除 %1$d 个文件…</string>
+    <string name="delete_done">已删除 %1$d 个文件</string>
+    <string name="delete_partial">成功 %1$d 个，失败 %2$d 个</string>
+
+    <!-- 压缩 / 解压进度副行 -->
+    <string name="archive_packing_sub">正在打包，别催。</string>
+    <string name="archive_unpacking_sub">正在拆包装……</string>
+
+    <!-- 错误副行：主行保留路径 / 下一步，趣味句只做第二行 -->
+    <string name="error_permission_sub">门锁着，钥匙不在你手上。</string>
+    <string name="error_missing_title">文件不存在：%1$s</string>
+    <string name="error_missing_sub">没了，可能被人吃了。</string>
+    <string name="error_root_sub">没拿到钥匙，门还是锁着。</string>
+    <string name="error_shell_sub">厨房还没开火。</string>
+
+    <!-- 设置分组：主标题保留原词，新词只做副标题 -->
+    <string name="settings_group_general_title">常规</string>
+    <string name="settings_group_general">厨房规矩</string>
+    <string name="settings_group_appearance_title">外观</string>
+    <string name="settings_group_appearance">怎么摆盘</string>
+    <string name="settings_group_terminal_title">终端</string>
+    <string name="settings_group_terminal">后厨重地</string>
+    <string name="settings_group_about_title">关于</string>
+    <string name="settings_group_about">配料表</string>
+    <string name="settings_version_line">版本 %1$s</string>
+
+    <!-- 书签空态 -->
+    <string name="bookmarks_empty_title">还没有书签</string>
+    <string name="bookmarks_empty_sub">没加料的面包，空的。</string>
+    <string name="recent_empty_title">暂无最近记录</string>
+
+    <!-- 终端欢迎语 -->
+    <string name="terminal_welcome_title">欢迎使用汉堡终端</string>
+    <string name="terminal_welcome_sub">后厨已开，随便用。</string>
+
+    <!-- 操作完成 Toast -->
+    <string name="toast_copied">一片面包变两片。</string>
+    <string name="toast_moved">搬完了。</string>
+    <string name="toast_path_copied">路径已复制，拿去用。</string>
+
+    <!-- 抽屉分组副标题：主标题仍是「本地 / 书签」 -->
+    <string name="drawer_storage_group">冰箱</string>
+    <string name="drawer_bookmarks_group">常去的地方</string>
 </resources>

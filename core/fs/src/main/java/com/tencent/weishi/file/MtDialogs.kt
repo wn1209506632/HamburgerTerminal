@@ -36,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.tencent.weishi.core.res.R
 import com.tencent.weishi.core.prefs.AppSettings
@@ -65,6 +66,12 @@ internal fun MtDialogs(
     setSettings: (Boolean) -> Unit,
     dialogEditPath: Boolean,
     setEditPath: (Boolean) -> Unit,
+    pendingDelete: List<File>? = null,
+    setPendingDelete: (List<File>?) -> Unit = {},
+    onConfirmDelete: (List<File>) -> Unit = {},
+    pendingMove: List<File>? = null,
+    setPendingMove: (List<File>?) -> Unit = {},
+    onConfirmMove: (List<File>) -> Unit = {},
     refresh: () -> Unit,
     propsRefreshTick: Int = 0,
     onDarkThemeChange: (Boolean) -> Unit
@@ -91,6 +98,77 @@ internal fun MtDialogs(
             },
             confirmButton = {
                 TextButton(onClick = { setPick(null) }) { Text(stringResource(R.string.cancel)) }
+            }
+        )
+    }
+
+    // ── 删除确认 ──
+    // 铁律：主行必须是硬件信息（删几个、删哪些），玩笑只能待在副行。
+    pendingDelete?.let { files ->
+        AlertDialog(
+            onDismissRequest = { setPendingDelete(null) },
+            title = { Text(stringResource(R.string.confirm_delete_title, files.size)) },
+            text = {
+                Column {
+                    files.take(5).forEach { f ->
+                        Text(
+                            text = f.name.ifBlank { f.absolutePath },
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (files.size > 5) {
+                        Text("…", style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
+                    }
+                    Text(
+                        text = stringResource(R.string.confirm_delete_sub),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.textSecondary,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = { onConfirmDelete(files) }) { Text(stringResource(R.string.ok)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { setPendingDelete(null) }) { Text(stringResource(R.string.cancel)) }
+            }
+        )
+    }
+
+    // ── 移动确认：移动会删源文件，同样先讲清楚再动手 ──
+    pendingMove?.let { files ->
+        AlertDialog(
+            onDismissRequest = { setPendingMove(null) },
+            title = { Text(stringResource(R.string.confirm_move_title, files.size)) },
+            text = {
+                Column {
+                    files.take(5).forEach { f ->
+                        Text(
+                            text = f.name.ifBlank { f.absolutePath },
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (files.size > 5) {
+                        Text("…", style = MaterialTheme.typography.bodySmall, color = c.textSecondary)
+                    }
+                    Text(
+                        text = stringResource(R.string.confirm_move_sub),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.textSecondary,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = { onConfirmMove(files) }) { Text(stringResource(R.string.ok)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { setPendingMove(null) }) { Text(stringResource(R.string.cancel)) }
             }
         )
     }
@@ -185,7 +263,19 @@ internal fun MtDialogs(
                         }
                     }
                     if (marks.isEmpty()) {
-                        Text(stringResource(R.string.clipboard_empty), color = c.textSecondary)
+                        Column {
+                            Text(
+                                text = stringResource(R.string.bookmarks_empty_title),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = c.textSecondary
+                            )
+                            Text(
+                                text = stringResource(R.string.bookmarks_empty_sub),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = c.textTertiary,
+                                modifier = Modifier.padding(top = 6.dp)
+                            )
+                        }
                     }
                 }
             },
@@ -199,6 +289,11 @@ internal fun MtDialogs(
         var localUseDualPane by remember { mutableStateOf(settings.useDualPane) }
         var rootProbeKey by remember { mutableIntStateOf(0) }
         var rootAvailable by remember { mutableStateOf(false) }
+        val versionName = remember(context) {
+            runCatching {
+                context.packageManager.getPackageInfo(context.packageName, 0).versionName
+            }.getOrNull() ?: "—"
+        }
 
         AlertDialog(
             onDismissRequest = { setSettings(false) },
@@ -221,11 +316,7 @@ internal fun MtDialogs(
                             .fillMaxWidth()
                             .padding(vertical = 4.dp)
                     ) {
-                        Text(
-                            "系统状态",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = accentCol
-                        )
+                        SettingsGroupHeader(R.string.settings_group_general_title, R.string.settings_group_general)
                         LaunchedEffect(rootProbeKey) {
                             com.tencent.weishi.core.root.SuResolver.ensureInitialized()
                             com.tencent.weishi.core.root.RootShell.invalidateCache()
@@ -245,11 +336,7 @@ internal fun MtDialogs(
                     
                     // 主题切换
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            "外观设置",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = accentCol
-                        )
+                        SettingsGroupHeader(R.string.settings_group_appearance_title, R.string.settings_group_appearance)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -339,12 +426,7 @@ internal fun MtDialogs(
                     
                     // ROOT 管理器设置
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            "ROOT 管理器",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = accentCol,
-                            modifier = Modifier.padding(bottom = 4.dp)
-                        )
+                        SettingsGroupHeader(R.string.settings_group_terminal_title, R.string.settings_group_terminal)
                         
                         var currentSuPath by remember { mutableStateOf("…") }
                         var suAvailable by remember { mutableStateOf(false) }
@@ -481,6 +563,19 @@ internal fun MtDialogs(
                             style = MaterialTheme.typography.bodyLarge
                         )
                     }
+
+                    HorizontalDivider()
+
+                    // 关于：配料表（版本信息是功能信息，放主行）
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        SettingsGroupHeader(R.string.settings_group_about_title, R.string.settings_group_about)
+                        Text(
+                            text = stringResource(R.string.settings_version_line, versionName),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = c.textSecondary,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -553,7 +648,7 @@ internal fun MtDialogs(
                                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 val clip = ClipData.newPlainText("文件路径", file.absolutePath)
                                 clipboard.setPrimaryClip(clip)
-                                Toast.makeText(context, "路径已复制", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, R.string.toast_path_copied, Toast.LENGTH_SHORT).show()
                             }
                         )
                     )
@@ -657,6 +752,31 @@ internal fun MtDialogs(
 }
 
 internal enum class CreateKind { FOLDER, FILE }
+
+/**
+ * 设置分组标题：「常规 / 厨房规矩」这种两行。
+ * 主标题保留原词（功能导航），副标题才是趣味句：小一号、次要色，绝不顶掉主标题。
+ */
+@Composable
+private fun SettingsGroupHeader(titleRes: Int, subRes: Int) {
+    val c = MaterialTheme.appColors
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        verticalAlignment = Alignment.Bottom
+    ) {
+        Text(
+            text = stringResource(titleRes),
+            style = MaterialTheme.typography.labelLarge,
+            color = c.accent
+        )
+        Text(
+            text = stringResource(subRes),
+            style = MaterialTheme.typography.labelSmall,
+            color = c.textTertiary,
+            modifier = Modifier.padding(start = 8.dp, bottom = 1.dp)
+        )
+    }
+}
 
 internal fun nameSuggest(dir: File): String {
     var i = 1

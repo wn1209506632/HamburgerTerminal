@@ -79,6 +79,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -154,6 +155,9 @@ fun DualPaneFileScreen(
     // P3-B2b：搜索对话框 + 结果页（与 B2a 的内联过滤条并存，互不替代）
     var searchDialogOpen by remember { mutableStateOf(false) }
     var searchSheetOpen by remember { mutableStateOf(false) }
+    // P3-COPY：危险操作（删除 / 移动）点击只记录待办，确认框点了「确定」才真正执行
+    var pendingDelete by remember { mutableStateOf<List<File>?>(null) }
+    var pendingMove by remember { mutableStateOf<List<File>?>(null) }
 
     fun openFileEntry(f: File) {
         when {
@@ -233,7 +237,56 @@ fun DualPaneFileScreen(
             Toast.makeText(context, e.message ?: "目标非法", Toast.LENGTH_LONG).show()
             return
         }
-        Toast.makeText(context, if (ok) R.string.done else R.string.error_generic, Toast.LENGTH_SHORT).show()
+        Toast.makeText(
+            context,
+            if (ok) (if (copy) R.string.toast_copied else R.string.toast_moved) else R.string.error_generic,
+            Toast.LENGTH_SHORT
+        ).show()
+        refresh()
+    }
+
+    /**
+     * 真正删除：只在确认框点「确定」后调用。
+     * 批量与单个共用同一条路径，避免两处各删一遍、结果提示还不一致。
+     */
+    fun deleteFiles(files: List<File>) {
+        if (files.isEmpty()) return
+        val pane = vm.activePane
+        Toast.makeText(context, context.getString(R.string.delete_running, files.size), Toast.LENGTH_SHORT).show()
+        scope.launch(Dispatchers.IO) {
+            var okCount = 0
+            var failCount = 0
+            for (f in files) {
+                if (RootAwareFileOps.deleteRecursive(f)) okCount++ else failCount++
+            }
+            withContext(Dispatchers.Main) {
+                vm.clearSelection(pane)
+                refresh()
+                val msg = if (failCount == 0) {
+                    context.getString(R.string.delete_done, okCount)
+                } else {
+                    context.getString(R.string.delete_partial, okCount, failCount)
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    /** 真正移动：只在确认框点「确定」后调用。目标固定为另一栏当前目录。 */
+    fun moveFilesToOtherPane(files: List<File>) {
+        if (files.isEmpty()) return
+        val pane = vm.activePane
+        val dst = vm.currentDir(if (pane == 0) 1 else 0)
+        var allSuccess = true
+        for (f in files) {
+            if (!RootAwareFileOps.moveRecursive(f, dst)) allSuccess = false
+        }
+        Toast.makeText(
+            context,
+            if (allSuccess) R.string.toast_moved else R.string.error_generic,
+            Toast.LENGTH_SHORT
+        ).show()
+        if (allSuccess) vm.clearSelection(pane)
         refresh()
     }
     val CACHE_DURATION_MS = 3000L // 3秒缓存有效期（缩短以更快反映文件变更）
@@ -497,7 +550,7 @@ fun DualPaneFileScreen(
                                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                         val clip = ClipData.newPlainText("path", vm.currentDir(vm.activePane).absolutePath)
                                         clipboard.setPrimaryClip(clip)
-                                        Toast.makeText(context, "路径已复制", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(context, R.string.toast_path_copied, Toast.LENGTH_SHORT).show()
                                     }
                                 )
                         ) {
@@ -582,12 +635,31 @@ fun DualPaneFileScreen(
                             }
                         }
                     }
-                    Text(
-                        text = stringResource(R.string.header_stats_line, folderCount, fileCount, storageStr),
-                        color = subBar,
-                        fontSize = 11.sp,
-                        modifier = Modifier.padding(start = 48.dp, end = 48.dp, bottom = 6.dp)
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 48.dp, end = 12.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(R.string.header_stats_line, folderCount, fileCount, storageStr),
+                            color = subBar,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        // 导航栏副标题：次要色、小一号；窄屏（<360dp）隐藏，不挤功能信息
+                        if (LocalConfiguration.current.screenWidthDp >= 360) {
+                            Text(
+                                text = stringResource(R.string.nav_subtitle),
+                                color = c.textTertiary,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                modifier = Modifier.padding(start = 12.dp)
+                            )
+                        }
+                    }
                     // 内联过滤条：展开时贴顶栏下沿，不改动路径栏/统计行的既有对齐
                     AnimatedVisibility(
                         visible = vm.filterOpen,
@@ -638,6 +710,11 @@ fun DualPaneFileScreen(
                         items = leftShown,
                         listLoading = leftLoading,
                         emptyHint = if (vm.activePane == 0) filterEmptyHint else null,
+                        emptySubHint = if (vm.activePane == 0 && filterEmptyHint != null) {
+                            stringResource(R.string.filter_empty_sub)
+                        } else {
+                            null
+                        },
                         listState = leftListState,
                         paneDivider = paneDivider,
                         onActivate = { vm.selectPane(0) },
@@ -652,6 +729,8 @@ fun DualPaneFileScreen(
                         onTransferToOther = { file, copy ->
                             transferToOtherPane(file, copy, vm.currentDir(1))
                         },
+                        onRequestDelete = { pendingDelete = it },
+                        onRequestMove = { pendingMove = it },
                         onRequestRunScript = { scriptRunDialogFile = it },
                         modifier = Modifier.weight(1f).fillMaxHeight()
                     )
@@ -663,6 +742,11 @@ fun DualPaneFileScreen(
                         items = rightShown,
                         listLoading = rightLoading,
                         emptyHint = if (vm.activePane == 1) filterEmptyHint else null,
+                        emptySubHint = if (vm.activePane == 1 && filterEmptyHint != null) {
+                            stringResource(R.string.filter_empty_sub)
+                        } else {
+                            null
+                        },
                         listState = rightListState,
                         paneDivider = paneDivider,
                         onActivate = { vm.selectPane(1) },
@@ -677,6 +761,8 @@ fun DualPaneFileScreen(
                         onTransferToOther = { file, copy ->
                             transferToOtherPane(file, copy, vm.currentDir(0))
                         },
+                        onRequestDelete = { pendingDelete = it },
+                        onRequestMove = { pendingMove = it },
                         onRequestRunScript = { scriptRunDialogFile = it },
                         modifier = Modifier.weight(1f).fillMaxHeight()
                     )
@@ -690,6 +776,7 @@ fun DualPaneFileScreen(
                         items = if (activePane == 0) leftShown else rightShown,
                         listLoading = if (activePane == 0) leftLoading else rightLoading,
                         emptyHint = filterEmptyHint,
+                        emptySubHint = if (filterEmptyHint != null) stringResource(R.string.filter_empty_sub) else null,
                         listState = if (activePane == 0) leftListState else rightListState,
                         paneDivider = paneDivider,
                         onActivate = { vm.selectPane(activePane) },
@@ -704,6 +791,8 @@ fun DualPaneFileScreen(
                         onTransferToOther = { file, copy ->
                             transferToOtherPane(file, copy, vm.currentDir(if (activePane == 0) 1 else 0))
                         },
+                        onRequestDelete = { pendingDelete = it },
+                        onRequestMove = { pendingMove = it },
                         onRequestRunScript = { scriptRunDialogFile = it },
                         modifier = Modifier.fillMaxSize()
                     )
@@ -792,6 +881,18 @@ fun DualPaneFileScreen(
         setSettings = { dialogSettings = it },
         dialogEditPath = dialogEditPath,
         setEditPath = { dialogEditPath = it },
+        pendingDelete = pendingDelete,
+        setPendingDelete = { pendingDelete = it },
+        onConfirmDelete = { files ->
+            pendingDelete = null
+            deleteFiles(files)
+        },
+        pendingMove = pendingMove,
+        setPendingMove = { pendingMove = it },
+        onConfirmMove = { files ->
+            pendingMove = null
+            moveFilesToOtherPane(files)
+        },
         refresh = { refresh() },
         propsRefreshTick = propsRefreshTick,
         onDarkThemeChange = onDarkThemeChange

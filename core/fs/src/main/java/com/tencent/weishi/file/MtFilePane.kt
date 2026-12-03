@@ -122,6 +122,8 @@ internal fun FilePane(
     listLoading: Boolean = false,
     /** 过滤后无命中时的空态提示；null 表示不显示（未过滤） */
     emptyHint: String? = null,
+    /** 空态第二行（趣味句，次要色小字）；只做补充，不替代 [emptyHint] */
+    emptySubHint: String? = null,
     listState: LazyListState,
     paneDivider: Color,
     onActivate: () -> Unit,
@@ -134,6 +136,10 @@ internal fun FilePane(
     onCompressFiles: (List<File>) -> Unit,
     onExtractArchive: (File) -> Unit,
     onTransferToOther: (File, Boolean) -> Unit,
+    /** 删除必须先弹确认框：这里只上报待删列表，真正删除由调用方执行 */
+    onRequestDelete: (List<File>) -> Unit = {},
+    /** 移动（含批量）先弹确认框：这里只上报待移动列表 */
+    onRequestMove: (List<File>) -> Unit = {},
     onRequestRunScript: (File) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -223,6 +229,15 @@ internal fun FilePane(
                 color = accentCol,
                 trackColor = Color.Transparent
             )
+            // 加载副文案只做第二行：进度条本身仍然是唯一的功能信息
+            if (items.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.loading_list_sub),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = fgSub,
+                    modifier = Modifier.padding(start = 16.dp, top = 6.dp, bottom = 2.dp)
+                )
+            }
         }
         Box(
             modifier = Modifier
@@ -536,7 +551,7 @@ internal fun FilePane(
                             // 如果有选中的文件，显示批量操作菜单
                             if (selection.isNotEmpty()) {
                                 Text(
-                                    text = "已选中 ${selection.size} 项",
+                                    text = stringResource(R.string.archive_selection_count, selection.size),
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                                     fontSize = 12.sp,
                                     color = accentCol
@@ -555,7 +570,7 @@ internal fun FilePane(
                                         }
                                         Toast.makeText(
                                             context,
-                                            if (allSuccess) R.string.done else R.string.error_generic,
+                                            if (allSuccess) R.string.toast_copied else R.string.error_generic,
                                             Toast.LENGTH_SHORT
                                         ).show()
                                         if (allSuccess) vm.clearSelection(paneIndex)
@@ -566,21 +581,8 @@ internal fun FilePane(
                                     text = { Text(stringResource(R.string.menu_move_to_other)) },
                                     onClick = {
                                         menuOpen = false
-                                        // 批量移动选中的文件
-                                        val otherPane = if (paneIndex == 0) 1 else 0
-                                        val dst = vm.currentDir(otherPane)
-                                        var allSuccess = true
-                                        for (file in selection) {
-                                            val ok = RootAwareFileOps.moveRecursive(file, dst)
-                                            if (!ok) allSuccess = false
-                                        }
-                                        Toast.makeText(
-                                            context,
-                                            if (allSuccess) R.string.done else R.string.error_generic,
-                                            Toast.LENGTH_SHORT
-                                        ).show()
-                                        if (allSuccess) vm.clearSelection(paneIndex)
-                                        onRefresh()
+                                        // 移动会删源文件：先进确认框，确认后由调用方执行
+                                        onRequestMove(selection.toList())
                                     }
                                 )
                                 DropdownMenuItem(
@@ -595,33 +597,12 @@ internal fun FilePane(
                                     text = { Text(stringResource(R.string.menu_delete)) },
                                     onClick = {
                                         menuOpen = false
-                                        val filesToDelete = selection.toList()
-                                        val fileCount = filesToDelete.size
-                                        Toast.makeText(context, "正在删除 $fileCount 个文件...", Toast.LENGTH_SHORT).show()
-                                        
-                                        // 异步删除，避免阻塞主线程
-                                        coroutineScope.launch(Dispatchers.IO) {
-                                            var successCount = 0
-                                            var failCount = 0
-                                            for (file in filesToDelete) {
-                                                val ok = RootAwareFileOps.deleteRecursive(file)
-                                                if (ok) successCount++ else failCount++
-                                            }
-                                            withContext(Dispatchers.Main) {
-                                                vm.clearSelection(paneIndex)
-                                                onRefresh()
-                                                val msg = if (failCount == 0) {
-                                                    "已删除 $successCount 个文件"
-                                                } else {
-                                                    "成功: $successCount, 失败: $failCount"
-                                                }
-                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
+                                        // 危险操作：先弹确认框（主行只放「删几个」），不在这里直接删
+                                        onRequestDelete(selection.toList())
                                     }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("取消选择") },
+                                    text = { Text(stringResource(R.string.archive_clear_selection)) },
                                     onClick = {
                                         menuOpen = false
                                         vm.clearSelection(paneIndex)
@@ -707,7 +688,7 @@ internal fun FilePane(
                                     text = { Text(stringResource(R.string.menu_move_to_other)) },
                                     onClick = {
                                         menuOpen = false
-                                        onTransferToOther(entry.file, false)
+                                        onRequestMove(listOf(entry.file))
                                     }
                                 )
                                 if (ArchiveUtils.isArchive(entry.file) && !entry.isDirectory) {
@@ -740,22 +721,8 @@ internal fun FilePane(
                                     text = { Text(stringResource(R.string.menu_delete)) },
                                     onClick = {
                                         menuOpen = false
-                                        val fileToDelete = entry.file
-                                        Toast.makeText(context, "正在删除...", Toast.LENGTH_SHORT).show()
-                                        
-                                        // 异步删除
-                                        coroutineScope.launch(Dispatchers.IO) {
-                                            val ok = RootAwareFileOps.deleteRecursive(fileToDelete)
-                                            withContext(Dispatchers.Main) {
-                                                vm.clearSelection(paneIndex)
-                                                onRefresh()
-                                                Toast.makeText(
-                                                    context,
-                                                    if (ok) R.string.done else R.string.error_generic,
-                                                    Toast.LENGTH_SHORT
-                                                ).show()
-                                            }
-                                        }
+                                        // 危险操作：先弹确认框，不在这里直接删
+                                        onRequestDelete(listOf(entry.file))
                                     }
                                 )
                                 DropdownMenuItem(
@@ -779,16 +746,35 @@ internal fun FilePane(
                     } // close Box wrapper
                 }
             }
-            // P3-B2a 空态：过滤后 0 命中时不能只剩一行「..」当白屏，给一句明确提示
-            if (items.isEmpty() && emptyHint != null) {
-                Text(
-                    text = emptyHint,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = c.textTertiary,
+            // 空态：过滤 0 命中 / 真空目录，都给「主文案 + 副文案」两行
+            // 主行是功能信息（空/无匹配），副行才是趣味句，绝不倒过来
+            if (items.isEmpty() && !listLoading) {
+                val title = emptyHint ?: stringResource(R.string.empty_folder_title)
+                val sub = emptySubHint ?: if (emptyHint == null) {
+                    stringResource(R.string.empty_folder_sub)
+                } else {
+                    null
+                }
+                Column(
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .padding(Space.x4)
-                )
+                        .padding(Space.x4),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = c.textTertiary
+                    )
+                    sub?.let {
+                        Text(
+                            text = it,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = fgSub,
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
+                    }
+                }
             }
             }
         }
@@ -815,7 +801,11 @@ internal fun pasteTo(context: Context, vm: DualPaneViewModel, pane: Int, onDone:
         FileClipboard.clear()
     }
     if (ok) {
-        Toast.makeText(context, R.string.done, Toast.LENGTH_SHORT).show()
+        Toast.makeText(
+            context,
+            if (mode == FileClipboard.Mode.COPY) R.string.toast_copied else R.string.toast_moved,
+            Toast.LENGTH_SHORT
+        ).show()
         onDone()
     } else {
         Toast.makeText(context, R.string.error_generic, Toast.LENGTH_SHORT).show()

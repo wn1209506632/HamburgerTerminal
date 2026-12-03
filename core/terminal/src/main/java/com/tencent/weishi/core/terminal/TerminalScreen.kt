@@ -518,6 +518,27 @@ fun TerminalScreen(
                         keyboard?.show()
                     }
             ) {
+                // 首屏欢迎语：纯 Compose 展示层，不写进 shell 初始化（避免再把 1/y 脏行送进 pty）
+                if (outputVersion == 0 && output.isEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = stringResource(R.string.terminal_welcome_title),
+                            color = prefs.foregroundColor(),
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = stringResource(R.string.terminal_welcome_sub),
+                            color = prefs.foregroundColor().copy(alpha = 0.6f),
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
+                    }
+                }
                 Text(
                     text = output.toString() + if (input.isNotEmpty()) "$ $input" else "",
                     color = prefs.foregroundColor(),
@@ -662,6 +683,12 @@ fun TerminalScreen(
                         stringResource(R.string.terminal_runtime_title),
                         style = MaterialTheme.typography.titleSmall,
                         modifier = Modifier.padding(top = 12.dp)
+                    )
+                    // 副行只补充说明，真正的操作入口还是下面这个「重新解压」按钮
+                    Text(
+                        stringResource(R.string.error_shell_sub),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TextButton(
