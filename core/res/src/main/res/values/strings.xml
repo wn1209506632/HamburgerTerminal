@@ -329,4 +329,28 @@
     <string name="bookmark_delete_sub">只从书签里拿掉，文件本身不动。</string>
     <string name="bookmark_delete_confirm">移出</string>
     <string name="bookmark_gesture_hint">长按拖动排序，右滑删除</string>
+
+    <!-- P3-B5：多选底栏（MT §1，左到右 全选/反选/取消/类选/连选） -->
+    <string name="selection_count">已选 %1$d 项</string>
+    <string name="selection_select_all">全选</string>
+    <string name="selection_invert">反选</string>
+    <string name="selection_cancel">取消</string>
+    <string name="selection_same_type">类选</string>
+    <string name="selection_chain">连选</string>
+    <string name="selection_chain_hint_first">连选：滑第一个，再滑第二个</string>
+    <string name="selection_chain_hint_second">连选：再滑第二个，中间全选</string>
+    <string name="selection_copy_other">复制到另一栏</string>
+    <string name="selection_move">移动</string>
+    <string name="selection_delete">删除</string>
+    <string name="selection_compress">压缩</string>
+    <string name="selection_types">全选类型</string>
+    <string name="selection_types_empty">当前目录没有可分类的文件</string>
+    <string name="selection_type_item">.%1$s（%2$d 项）</string>
+    <string name="selection_type_no_ext">无后缀（%1$d 项）</string>
+    <string name="selection_same_type_no_ext">先选一个带后缀的文件，再点类选</string>
+    <string name="selection_same_type_done">已按 .%1$s 选中 %2$d 项</string>
+    <string name="selection_invert_done">反选后选中 %1$d 项</string>
+    <string name="selection_type_done">已选中 %1$d 项</string>
+    <string name="selection_copy_done">已复制 %1$d 项到另一栏</string>
+    <string name="selection_copy_failed">复制没成，看看权限或空间</string>
 </resources>

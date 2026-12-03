@@ -60,6 +60,9 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
@@ -95,6 +98,8 @@ import com.tencent.weishi.file.search.filter as filterItems
 import com.tencent.weishi.file.ui.FilterBar
 import com.tencent.weishi.file.ui.SearchDialog
 import com.tencent.weishi.file.ui.SearchResultSheet
+import com.tencent.weishi.file.ui.SelectionActionBar
+import com.tencent.weishi.file.SelectionRules
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
@@ -156,6 +161,8 @@ fun DualPaneFileScreen(
     // P3-COPY：危险操作（删除 / 移动）点击只记录待办，确认框点了「确定」才真正执行
     var pendingDelete by remember { mutableStateOf<List<File>?>(null) }
     var pendingMove by remember { mutableStateOf<List<File>?>(null) }
+    // P3-B5：多选操作栏的即时反馈走 Snackbar（不新增 Toast，棘轮口径不变）
+    val snackbarHostState = remember { SnackbarHostState() }
 
     fun openFileEntry(f: File) {
         when {
@@ -286,6 +293,53 @@ fun DualPaneFileScreen(
         ).show()
         if (allSuccess) vm.clearSelection(pane)
         refresh()
+    }
+
+    /** 多选栏的即时反馈：Snackbar 不阻挡操作，也不会像 Toast 那样排队堆积。 */
+    fun hint(message: String) {
+        scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(message = message, duration = SnackbarDuration.Short)
+        }
+    }
+
+    /**
+     * 批量删除：>=2 项先走 B4 的确认框（pendingDelete → MtDialogs 的「删除这 N 个文件？」）；
+     * 单项不进确认，直接删 —— 选一个文件再删在 MT 里就是一步的事。
+     */
+    fun requestDeleteOrConfirm(files: List<File>) {
+        if (files.isEmpty()) return
+        if (files.size >= 2) pendingDelete = files else deleteFiles(files)
+    }
+
+    /** 批量移动：同样 >=2 项先确认；单项直接移到另一栏。 */
+    fun requestMoveOrConfirm(files: List<File>) {
+        if (files.isEmpty()) return
+        if (files.size >= 2) pendingMove = files else moveFilesToOtherPane(files)
+    }
+
+    /**
+     * 批量复制到另一栏：与单项 transferToOtherPane 同一条写盘路径（RootAwareFileOps），
+     * 只是结果改为 Snackbar 汇报，失败不静默。
+     */
+    fun copySelectionToOtherPane(files: List<File>) {
+        if (files.isEmpty()) return
+        val pane = vm.activePane
+        val dst = vm.dirOf(if (pane == 0) 1 else 0)
+        scope.launch {
+            val okCount = withContext(Dispatchers.IO) {
+                files.count { RootAwareFileOps.copyRecursive(it, dst) }
+            }
+            if (okCount == files.size) vm.clearSelection(pane)
+            refresh()
+            hint(
+                if (okCount == files.size) {
+                    context.getString(R.string.selection_copy_done, okCount)
+                } else {
+                    context.getString(R.string.selection_copy_failed)
+                }
+            )
+        }
     }
     val CACHE_DURATION_MS = 3000L // 3秒缓存有效期（缩短以更快反映文件变更）
     val MAX_CACHE_SIZE = 30 // 最多缓存30个目录
@@ -516,6 +570,7 @@ fun DualPaneFileScreen(
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = paneBg,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
                 Column(
                     modifier = Modifier
@@ -671,16 +726,58 @@ fun DualPaneFileScreen(
                 }
             },
             bottomBar = {
-                MtBottomNavBar(
-                    vm = vm,
-                    settings = settings,
-                    background = bottomBarBg,
-                    contentTint = bottomIconTint,
-                    onExpandSheet = { bottomSheetOpen = true },
-                    onAdd = { dialogPickCreate = vm.activePane },
-                    onOpenBookmarks = { dialogBookmarks = true },
-                    onLongPressUp = { dialogPathJump = true }
-                )
+                val paneIdx = vm.activePane
+                val shownItems = if (paneIdx == 0) leftShown else rightShown
+                val selectedCount = vm.selectionCount(paneIdx)
+                if (selectedCount > 0 || vm.chainSelectMode) {
+                    // P3-B5：多选态底栏换成 MT 五键工具条（全选/反选/取消/类选/连选）
+                    SelectionActionBar(
+                        selectedCount = selectedCount,
+                        background = bottomBarBg,
+                        chainSelectMode = vm.chainSelectMode,
+                        chainAwaitingFirstSwipe = vm.chainAwaitingFirstSwipe,
+                        typeOptions = remember(shownItems) { SelectionRules.typeOptions(shownItems) },
+                        onSelectAll = {
+                            vm.selectAllItems(paneIdx, shownItems)
+                        },
+                        onInvertSelection = {
+                            val n = vm.invertSelection(paneIdx, shownItems)
+                            hint(context.getString(R.string.selection_invert_done, n))
+                        },
+                        onCancel = { vm.clearSelection(paneIdx) },
+                        onSelectSameType = {
+                            val result = vm.selectSameType(paneIdx, shownItems)
+                            hint(
+                                if (result.extension == null) {
+                                    context.getString(R.string.selection_same_type_no_ext)
+                                } else {
+                                    context.getString(R.string.selection_same_type_done, result.extension, result.paths.size)
+                                }
+                            )
+                        },
+                        onToggleChainSelect = { vm.toggleChainSelectMode() },
+                        onCopyToOtherPane = { copySelectionToOtherPane(vm.selection(paneIdx).toList()) },
+                        // 批量（>=2）必须先二次确认；单项按 MT 习惯直接执行
+                        onMove = { requestMoveOrConfirm(vm.selection(paneIdx).toList()) },
+                        onDelete = { requestDeleteOrConfirm(vm.selection(paneIdx).toList()) },
+                        onCompress = { compressDialogFiles = vm.selection(paneIdx).toList() },
+                        onSelectType = { extension ->
+                            val n = vm.selectExtension(paneIdx, shownItems, extension)
+                            hint(context.getString(R.string.selection_type_done, n))
+                        }
+                    )
+                } else {
+                    MtBottomNavBar(
+                        vm = vm,
+                        settings = settings,
+                        background = bottomBarBg,
+                        contentTint = bottomIconTint,
+                        onExpandSheet = { bottomSheetOpen = true },
+                        onAdd = { dialogPickCreate = vm.activePane },
+                        onOpenBookmarks = { dialogBookmarks = true },
+                        onLongPressUp = { dialogPathJump = true }
+                    )
+                }
             }
         ) { padding ->
             Column(

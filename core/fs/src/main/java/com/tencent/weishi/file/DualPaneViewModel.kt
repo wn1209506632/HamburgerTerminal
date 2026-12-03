@@ -168,10 +168,7 @@ class DualPaneViewModel : ViewModel() {
         // 先导航（含刷新），再补选中：导航会清空选中，顺序反了会把刚设的选中抹掉
         if (!navigateTo(pane, targetDir)) return
         if (!file.isDirectory) {
-            when (pane) {
-                0 -> leftSelection = setOf(file)
-                1 -> rightSelection = setOf(file)
-            }
+            setSelectionPaths(pane, setOf(file.absolutePath))
         }
     }
 
@@ -213,7 +210,7 @@ class DualPaneViewModel : ViewModel() {
      */
     private fun applyPath(pane: Int, dir: File) {
         if (pane == 0) leftDir = dir else rightDir = dir
-        if (pane == 0) leftSelection = emptySet() else rightSelection = emptySet()
+        setSelectionPaths(pane, emptySet())
         selectionAnchorPane = null
         selectionAnchorIndex = null
         refreshTrigger++
@@ -221,11 +218,33 @@ class DualPaneViewModel : ViewModel() {
 
     private var appliedSavedHomeOnLaunch = false
 
-    var leftSelection by mutableStateOf<Set<File>>(emptySet())
-        private set
+    // ── P3-B5 多选状态 ────────────────────────────────────────────────────────
+    // 唯一真相是**绝对路径集合**（不是 Set<File>）：
+    //   1) File.equals 比 path 字符串，相对/绝对混用会漏选；
+    //   2) 路径是跨刷新的稳定键，列表重扫后同一文件仍是同一个选中项；
+    //   3) 「是否选中」O(1)，行渲染不必每行构造 File。
+    // 对外的 selection(pane) 仍给 Set<File>，只为兼容既有菜单 / 批量操作调用点。
+    private var leftSelectionPaths by mutableStateOf<Set<String>>(emptySet())
+    private var rightSelectionPaths by mutableStateOf<Set<String>>(emptySet())
 
-    var rightSelection by mutableStateOf<Set<File>>(emptySet())
-        private set
+    /** 选中项数量（派生值，不单独存，避免与集合不同步） */
+    fun selectionCount(pane: Int = activePane): Int = selectionPaths(pane).size
+
+    /** 选中项的绝对路径集合 */
+    fun selectionPaths(pane: Int): Set<String> =
+        if (pane == 0) leftSelectionPaths else rightSelectionPaths
+
+    /** 该文件是否被选中（按绝对路径判定） */
+    fun isSelected(pane: Int, file: File): Boolean = selectionPaths(pane).contains(file.absolutePath)
+
+    /**
+     * 选区唯一写入口。
+     * 清空即退出连选模式：没有选中项时「连选」无从开始，留着标记只会让下一次滑选莫名变成区间。
+     */
+    private fun setSelectionPaths(pane: Int, paths: Set<String>) {
+        if (pane == 0) leftSelectionPaths = paths else rightSelectionPaths = paths
+        if (paths.isEmpty()) exitChainSelectMode()
+    }
 
     /** 点选范围锚点：记录当前选中的起始栏和行索引 */
     private var selectionAnchorPane: Int? = null
@@ -318,42 +337,48 @@ class DualPaneViewModel : ViewModel() {
     }
 
     fun toggleSelect(pane: Int, file: File) {
-        when (pane) {
-            0 -> {
-                leftSelection = if (leftSelection.contains(file)) {
-                    leftSelection - file
-                } else {
-                    leftSelection + file
-                }
-            }
-            1 -> {
-                rightSelection = if (rightSelection.contains(file)) {
-                    rightSelection - file
-                } else {
-                    rightSelection + file
-                }
-            }
-        }
+        val key = file.absolutePath
+        val cur = selectionPaths(pane)
+        setSelectionPaths(pane, if (key in cur) cur - key else cur + key)
     }
 
     fun clearSelection(pane: Int) {
-        when (pane) {
-            0 -> { leftSelection = emptySet() }
-            1 -> { rightSelection = emptySet() }
-        }
+        setSelectionPaths(pane, emptySet())
         selectionAnchorPane = null
         selectionAnchorIndex = null
+        exitChainSelectMode()
     }
 
     fun selectAll(pane: Int, files: List<File>) {
-        when (pane) {
-            0 -> leftSelection = files.toSet()
-            1 -> rightSelection = files.toSet()
-        }
+        setSelectionPaths(pane, files.mapTo(LinkedHashSet(files.size * 2 + 1)) { it.absolutePath })
     }
 
     fun selectAllItems(pane: Int, items: List<ListedItem>) {
-        selectAll(pane, items.map { it.file })
+        selectAll(pane, SelectionRules.selectable(items).map { it.file })
+    }
+
+    /** 反选：当前目录里未选中的全部项。返回反选后的选中数量。 */
+    fun invertSelection(pane: Int, items: List<ListedItem>): Int {
+        val inverted = SelectionRules.invertPaths(items, selectionPaths(pane))
+        setSelectionPaths(pane, inverted)
+        return inverted.size
+    }
+
+    /**
+     * 类选（MT §1）：取选中项里第一个**有后缀**的文件，选中当前目录同后缀的全部项。
+     * 找不到带后缀的锚点时不改选区，返回 extension == null 的结果，由 UI 给出提示。
+     */
+    fun selectSameType(pane: Int, items: List<ListedItem>): SelectionRules.SameTypeResult {
+        val result = SelectionRules.sameTypePaths(items, selectionPaths(pane))
+        if (result.paths.isNotEmpty()) setSelectionPaths(pane, result.paths)
+        return result
+    }
+
+    /** 「全选类型」菜单：按后缀整类选中（extension = null 表示无后缀文件）。 */
+    fun selectExtension(pane: Int, items: List<ListedItem>, extension: String?): Int {
+        val paths = SelectionRules.pathsOfExtension(items, extension)
+        if (paths.isNotEmpty()) setSelectionPaths(pane, paths)
+        return paths.size
     }
 
     /**
@@ -363,25 +388,18 @@ class DualPaneViewModel : ViewModel() {
      * - 未选中且已有选中 → 从锚点到该项全部选中（追加到已有选中）
      */
     fun handleItemClick(pane: Int, file: File, displayedItems: List<ListedItem>, clickedIndex: Int) {
-        val currentSel = selection(pane)
-        if (currentSel.contains(file)) {
+        val currentSel = selectionPaths(pane)
+        if (currentSel.contains(file.absolutePath)) {
             // 已选中 → 仅取消该项
-            when (pane) {
-                0 -> leftSelection = currentSel - file
-                1 -> rightSelection = currentSel - file
-            }
+            setSelectionPaths(pane, currentSel - file.absolutePath)
             // 如果取消后无选中项，清除锚点
-            val remaining = if (pane == 0) leftSelection else rightSelection
-            if (remaining.isEmpty()) {
+            if (selectionPaths(pane).isEmpty()) {
                 selectionAnchorPane = null
                 selectionAnchorIndex = null
             }
         } else if (currentSel.isEmpty()) {
             // 无选中 → 选中该项并设为锚点
-            when (pane) {
-                0 -> leftSelection = currentSel + file
-                1 -> rightSelection = currentSel + file
-            }
+            setSelectionPaths(pane, currentSel + file.absolutePath)
             selectionAnchorPane = pane
             selectionAnchorIndex = clickedIndex
         } else if (selectionAnchorPane == pane && selectionAnchorIndex != null) {
@@ -389,29 +407,16 @@ class DualPaneViewModel : ViewModel() {
             selectIndexRangeInclusive(pane, displayedItems, selectionAnchorIndex!!, clickedIndex)
         } else {
             // 不同栏或无锚点 → 仅选中该项
-            when (pane) {
-                0 -> leftSelection = currentSel + file
-                1 -> rightSelection = currentSel + file
-            }
+            setSelectionPaths(pane, currentSel + file.absolutePath)
             selectionAnchorPane = pane
             selectionAnchorIndex = clickedIndex
         }
     }
 
-    /**
-     * 按列表索引闭区间追加选中（添加到已有选中项中）
-     */
+    /** 按列表索引闭区间追加选中（添加到已有选中项中） */
     fun selectIndexRangeInclusive(pane: Int, displayedItems: List<ListedItem>, fromIndex: Int, toIndex: Int) {
-        if (displayedItems.isEmpty()) return
-        val a = fromIndex.coerceIn(displayedItems.indices)
-        val b = toIndex.coerceIn(displayedItems.indices)
-        val lo = minOf(a, b)
-        val hi = maxOf(a, b)
-        val files = displayedItems.subList(lo, hi + 1).map { it.file }.toSet()
-        when (pane) {
-            0 -> leftSelection = leftSelection + files
-            1 -> rightSelection = rightSelection + files
-        }
+        val range = rangePaths(displayedItems, fromIndex, toIndex) ?: return
+        setSelectionPaths(pane, selectionPaths(pane) + range)
     }
 
     /**
@@ -419,26 +424,84 @@ class DualPaneViewModel : ViewModel() {
      * 与 [selectIndexRangeInclusive] 不同，此方法会清除旧选中再设置新范围
      */
     fun selectRange(pane: Int, displayedItems: List<ListedItem>, fromIndex: Int, toIndex: Int) {
-        if (displayedItems.isEmpty()) return
-        val a = fromIndex.coerceIn(displayedItems.indices)
-        val b = toIndex.coerceIn(displayedItems.indices)
+        val range = rangePaths(displayedItems, fromIndex, toIndex) ?: return
+        setSelectionPaths(pane, range)
+    }
+
+    /** 闭区间 → 路径集合；索引起止自动夹取，空列表返回 null。 */
+    private fun rangePaths(items: List<ListedItem>, fromIndex: Int, toIndex: Int): Set<String>? {
+        val selectable = SelectionRules.selectable(items)
+        if (selectable.isEmpty()) return null
+        val a = fromIndex.coerceIn(selectable.indices)
+        val b = toIndex.coerceIn(selectable.indices)
         val lo = minOf(a, b)
         val hi = maxOf(a, b)
-        val files = displayedItems.subList(lo, hi + 1).map { it.file }.toSet()
-        when (pane) {
-            0 -> leftSelection = files
-            1 -> rightSelection = files
+        return selectable.subList(lo, hi + 1)
+            .mapTo(LinkedHashSet((hi - lo + 1) * 2)) { it.file.absolutePath }
+    }
+
+    // ── 连选（MT §1）─────────────────────────────────────────────────────────
+    // 语义：点「连选」只把模式打开（按钮只负责显示操作提示），**不直接改选区**；
+    // 之后第一笔滑选定起点，第二笔滑选定终点，闭区间整段选中，随后自动退出连选。
+    var chainSelectMode by mutableStateOf(false)
+        private set
+
+    /** 连选起点（可选项列表索引）；null = 连选已开启但还没滑第一笔 */
+    private var chainAnchorIndex by mutableStateOf<Int?>(null)
+
+    /** 连选已开启、还差第一笔 */
+    val chainAwaitingFirstSwipe: Boolean
+        get() = chainSelectMode && chainAnchorIndex == null
+
+    fun toggleChainSelectMode() {
+        chainSelectMode = !chainSelectMode
+        chainAnchorIndex = null
+    }
+
+    fun exitChainSelectMode() {
+        chainSelectMode = false
+        chainAnchorIndex = null
+    }
+
+    /**
+     * 滑选落点（普通模式 = 原来的 toggleSelect；连选模式 = 记起点 / 收区间）。
+     *
+     * 手势阈值、方向判定、行距估算一行没动 —— 这里只决定「选中集合怎么变」，
+     * 所以 B6 重写手势时不需要再碰这段状态机。
+     */
+    fun onSwipeSelectionCommitted(pane: Int, file: File, items: List<ListedItem>, index: Int) {
+        if (!chainSelectMode) {
+            toggleSelect(pane, file)
+            return
         }
+        val anchor = chainAnchorIndex
+        if (anchor == null) {
+            // 第一笔：记起点，只选中它（保留已有选中，不吞掉用户之前的挑选）
+            chainAnchorIndex = index
+            setSelectionPaths(pane, selectionPaths(pane) + file.absolutePath)
+            return
+        }
+        // 第二笔：起点到落点整段选中，然后自动退出连选
+        val range = rangePaths(items, anchor, index)
+        if (range != null) setSelectionPaths(pane, selectionPaths(pane) + range)
+        exitChainSelectMode()
+    }
+
+    /** 连选第一笔不允许拖拽扩展区间（区间要等第二笔落点才知道）；普通模式保持原行为。 */
+    fun onSwipeSelectionDrag(pane: Int, items: List<ListedItem>, fromIndex: Int, toIndex: Int) {
+        if (chainSelectMode) return
+        selectRange(pane, items, fromIndex, toIndex)
     }
 
     fun swapPanes() {
         // 路径与两套历史一起换边：只换路径不换历史，会让「后退」跳到另一栏走过的地方
         navigator.swapPanes()
-        val es = leftSelection
-        leftSelection = rightSelection
-        rightSelection = es
+        val es = leftSelectionPaths
+        leftSelectionPaths = rightSelectionPaths
+        rightSelectionPaths = es
         selectionAnchorPane = null
         selectionAnchorIndex = null
+        exitChainSelectMode()
     }
 
     /**
@@ -472,7 +535,11 @@ class DualPaneViewModel : ViewModel() {
         return if (pane == 0) leftDir else rightDir
     }
 
-    fun selection(pane: Int): Set<File> = if (pane == 0) leftSelection else rightSelection
+    fun selection(pane: Int): Set<File> {
+        val paths = selectionPaths(pane)
+        if (paths.isEmpty()) return emptySet()
+        return paths.mapTo(LinkedHashSet(paths.size * 2)) { File(it) }
+    }
 
     fun canGoUp(pane: Int): Boolean = navigator.canGoUp(pane)
 

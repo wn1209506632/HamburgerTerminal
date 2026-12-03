@@ -83,13 +83,11 @@ internal const val PARENT_ENTRY_LABEL = ".."
  * 索引**不再相等**，滑选的 anchorIndex / rowsMoved 必须基于过滤后的列表重算，
  * 否则会选中相邻的错误行。
  */
-internal fun List<ListedItem>.selectableForSelection(): List<ListedItem> {
-    if (none { it.displayName == PARENT_ENTRY_LABEL }) return this
-    return filterNot { it.displayName == PARENT_ENTRY_LABEL }
-}
+internal fun List<ListedItem>.selectableForSelection(): List<ListedItem> =
+    SelectionRules.selectable(this)
 
 /** 该条目是否允许参与多选与批量操作：父目录占位行永远不允许。 */
-internal fun ListedItem.isSelectableEntry(): Boolean = displayName != PARENT_ENTRY_LABEL
+internal fun ListedItem.isSelectableEntry(): Boolean = SelectionRules.isSelectable(this)
 
 /**
  * 左滑选中手势配置
@@ -292,7 +290,7 @@ internal fun FilePane(
                         label = "itemScale"
                     )
                     
-                    val selected = selection.contains(entry.file)
+                    val selected = vm.isSelected(paneIndex, entry.file)
                     // 该行在「可选项列表」中的索引；null 表示这是 ".." 占位行（不参与多选）
                     val selectableIndex = selectableIndexByPath[entry.file.absolutePath]
                     val (painter, typeTint) = FileTypeIcon.painterFor(entry)
@@ -431,7 +429,13 @@ internal fun FilePane(
                                                 committed = true
                                                 isDragging = true
                                                 onActivate()
-                                                vm.toggleSelect(paneIndex, entry.file)
+                                                // 普通模式 = 切换本行；连选模式 = 记起点/收区间（B5）
+                                                vm.onSwipeSelectionCommitted(
+                                                    paneIndex,
+                                                    entry.file,
+                                                    selectableItems,
+                                                    anchorIndex
+                                                )
                                                 dragOffsetX = dx
                                                 change.consume()
                                                 continue
@@ -453,7 +457,8 @@ internal fun FilePane(
                                                 val rowsMoved = (dy / rowStride).toInt()
                                                 val targetIndex = (anchor + rowsMoved)
                                                     .coerceIn(0, selectableItems.size - 1)
-                                                vm.selectRange(paneIndex, selectableItems, anchor, targetIndex)
+                                                // 连选第一笔不扩展区间；普通模式保持原 selectRange
+                                                vm.onSwipeSelectionDrag(paneIndex, selectableItems, anchor, targetIndex)
                                             }
                                         }
                                     }
