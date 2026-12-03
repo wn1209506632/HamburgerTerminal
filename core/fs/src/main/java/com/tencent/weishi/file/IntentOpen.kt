@@ -9,7 +9,7 @@ import android.os.Build
 import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.core.content.FileProvider
-import com.tencent.weishi.R
+import com.tencent.weishi.core.res.R
 import com.tencent.weishi.core.common.AppLog
 import java.io.File
 import java.util.Locale
@@ -724,7 +724,7 @@ object IntentOpen {
      * 根据文件获取 MIME 类型（含 APK 后缀识别，如 .apk.1）。
      */
     private fun getMimeTypeForFile(file: File): String {
-        if (isApkFileName(file.name)) return "application/vnd.android.package-archive"
+        if (isApkLikeName(file.name)) return "application/vnd.android.package-archive"
         val ext = file.extension.lowercase(Locale.getDefault())
         return getMimeType(ext)
     }

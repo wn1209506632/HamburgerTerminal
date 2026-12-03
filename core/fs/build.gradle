@@ -1,0 +1,52 @@
+plugins {
+    alias(libs.plugins.android.library)
+    alias(libs.plugins.kotlin.android)
+}
+
+// :core:fs —— 文件系统内核（非 Compose 半）：列目录 / 读写 / 扫描 / 监听 / 归档抽象。
+//
+// 【关键约束：Kotlin 包名不动】
+// 源码目录是 core/fs/src/main/java/com/tencent/weishi/file/，package 声明仍然是
+// `com.tencent.weishi.file`，不是 `com.tencent.weishi.core.fs`。原因：
+//   - app/src/main/cpp/native_file_scanner.cpp 里 JNI 符号写死
+//     Java_com_tencent_weishi_file_NativeFileScanner_*，
+//     并且 C++ 用 FindClass("com/tencent/weishi/file/NativeFileEntry") 构造对象；
+//   - proguard-rules.pro 的 -keep 规则同样按 com.tencent.weishi.file.* 写死。
+// 一旦改包，JNI 立刻 UnsatisfiedLinkError / ClassNotFound，且 release 混淆会剥掉类。
+//
+// namespace 只决定 R / BuildConfig 的包名（com.tencent.weishi.core.fs），
+// 不影响 Kotlin 包路径 —— 本模块不产出资源，R 一律用 :core:res 的。
+//
+// 依赖方向（单向）：:core:fs ──> :core:common / :core:prefs / :core:root / :core:res
+// 本模块**不依赖 Compose**：UI 那半（DualPaneFileScreen / MtFilePane / MtDialogs /
+// MtSideDrawer / InlineTextEditorDialog / ScriptRunDialog / BottomRecentBookmarksSheet /
+// FileTypeIcon / DualPaneViewModel / ShellSyntaxHighlighter）留在 :app，等 B4b 再动。
+android {
+    namespace = 'com.tencent.weishi.core.fs'
+    compileSdk = 36
+
+    defaultConfig {
+        minSdk = 26
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+    kotlinOptions {
+        jvmTarget = '11'
+    }
+}
+
+dependencies {
+    implementation project(':core:common')
+    implementation project(':core:prefs')
+    implementation project(':core:root')
+    implementation project(':core:res')
+
+    // IntentOpen 用 FileProvider 选第三方 App 打开文件
+    implementation libs.androidx.core.ktx
+    // FileLister 的目录 LRU 缓存（androidx.collection.LruCache）
+    implementation("androidx.collection:collection:1.4.4")
+    // FileWatcher / FileChangeBus 的协程与 Channel
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+}
