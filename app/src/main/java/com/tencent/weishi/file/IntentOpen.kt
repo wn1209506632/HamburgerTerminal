@@ -10,7 +10,7 @@ import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import com.tencent.weishi.R
-import com.tencent.weishi.util.AppLog
+import com.tencent.weishi.core.common.AppLog
 import java.io.File
 import java.util.Locale
 

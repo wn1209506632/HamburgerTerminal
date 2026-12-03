@@ -23,4 +23,6 @@ dependencyResolutionManagement {
 rootProject.name = "HamburgerTerminal"
 include(":app")
 include(":core:res")
+include(":core:common")
+include(":core:prefs")
 include(":designsystem")

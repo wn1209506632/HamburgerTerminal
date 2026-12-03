@@ -80,7 +80,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.style.TextOverflow
 import com.tencent.weishi.R
-import com.tencent.weishi.prefs.AppSettings
+import com.tencent.weishi.core.prefs.AppSettings
 import com.tencent.weishi.root.RootShell
 import com.tencent.weishi.terminal.TerminalPreferences
 import com.tencent.weishi.designsystem.MtDivider

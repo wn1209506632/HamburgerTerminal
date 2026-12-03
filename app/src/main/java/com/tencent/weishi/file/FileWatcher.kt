@@ -1,7 +1,7 @@
 package com.tencent.weishi.file
 
 import com.tencent.weishi.root.RootShell
-import com.tencent.weishi.util.AppLog
+import com.tencent.weishi.core.common.AppLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job

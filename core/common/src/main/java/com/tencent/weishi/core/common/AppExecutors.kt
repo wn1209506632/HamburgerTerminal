@@ -1,4 +1,4 @@
-package com.tencent.weishi.util
+package com.tencent.weishi.core.common
 
 import android.os.Handler
 import android.os.Looper

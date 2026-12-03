@@ -1,4 +1,4 @@
-package com.tencent.weishi.util
+package com.tencent.weishi.core.common
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

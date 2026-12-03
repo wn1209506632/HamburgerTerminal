@@ -1,7 +1,6 @@
-package com.tencent.weishi.util
+package com.tencent.weishi.core.common
 
 import android.util.Log
-import com.tencent.weishi.BuildConfig
 
 /**
  * 统一日志：Debug 构建才输出 d/v；Release 仅保留 w/e，避免生产环境刷屏与泄露路径。

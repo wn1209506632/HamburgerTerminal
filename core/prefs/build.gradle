@@ -1,0 +1,22 @@
+plugins {
+    alias(libs.plugins.android.library)
+    alias(libs.plugins.kotlin.android)
+}
+
+// :core:prefs —— 全局偏好存储（SharedPreferences 包装 AppSettings）。
+// 只依赖 Context 与 org.json，不需要 BuildConfig，也不引 Compose。
+android {
+    namespace = 'com.tencent.weishi.core.prefs'
+    compileSdk = 36
+
+    defaultConfig {
+        minSdk = 26
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+    kotlinOptions {
+        jvmTarget = '11'
+    }
+}

@@ -1,6 +1,6 @@
 package com.tencent.weishi.file
 
-import com.tencent.weishi.util.AppLog
+import com.tencent.weishi.core.common.AppLog
 
 /**
  * 原生文件扫描器 - JNI 接口

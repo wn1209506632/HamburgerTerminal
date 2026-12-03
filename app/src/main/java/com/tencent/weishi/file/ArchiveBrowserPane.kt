@@ -1,7 +1,7 @@
 package com.tencent.weishi.file
 
 import android.widget.Toast
-import com.tencent.weishi.util.AppLog
+import com.tencent.weishi.core.common.AppLog
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable

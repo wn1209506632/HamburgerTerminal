@@ -2,10 +2,10 @@ package com.tencent.weishi
 
 import android.app.Application
 import com.tencent.weishi.file.FileLister
-import com.tencent.weishi.prefs.AppSettings
+import com.tencent.weishi.core.prefs.AppSettings
 import com.tencent.weishi.root.RootShell
 import com.tencent.weishi.root.SuResolver
-import com.tencent.weishi.util.AppExecutors
+import com.tencent.weishi.core.common.AppExecutors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob

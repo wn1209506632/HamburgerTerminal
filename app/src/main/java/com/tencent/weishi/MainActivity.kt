@@ -32,11 +32,11 @@ import com.tencent.weishi.file.DualPaneFileScreen
 import com.tencent.weishi.file.FileLister
 import com.tencent.weishi.file.DualPaneViewModel
 import com.tencent.weishi.file.EditableTextFiles
-import com.tencent.weishi.prefs.AppSettings
+import com.tencent.weishi.core.prefs.AppSettings
 import com.tencent.weishi.terminal.TerminalPreferences
 import com.tencent.weishi.terminal.TerminalScreen
 import com.tencent.weishi.designsystem.MiniDualFileTheme
-import com.tencent.weishi.util.AppLog
+import com.tencent.weishi.core.common.AppLog
 
 /**
  * 单 Activity：文件双栏 + 终端路由（cwd / 可选脚本路径）。

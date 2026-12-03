@@ -1,4 +1,4 @@
-package com.tencent.weishi.prefs
+package com.tencent.weishi.core.prefs
 
 import android.content.Context
 import org.json.JSONArray

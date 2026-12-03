@@ -106,6 +106,8 @@ android {
 dependencies {
     implementation project(':designsystem')
     implementation project(':core:res')
+    implementation project(':core:common')
+    implementation project(':core:prefs')
     implementation libs.androidx.core.ktx
     implementation libs.androidx.core.splashscreen
     implementation libs.androidx.lifecycle.runtime.ktx

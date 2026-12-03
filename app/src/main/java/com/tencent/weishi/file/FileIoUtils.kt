@@ -1,6 +1,6 @@
 package com.tencent.weishi.file
 
-import com.tencent.weishi.util.AppLog
+import com.tencent.weishi.core.common.AppLog
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream

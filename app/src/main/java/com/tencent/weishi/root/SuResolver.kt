@@ -2,9 +2,9 @@ package com.tencent.weishi.root
 
 import androidx.core.content.pm.PackageInfoCompat
 import com.tencent.weishi.file.NativeFileScanner
-import com.tencent.weishi.prefs.AppSettings
-import com.tencent.weishi.util.AppExecutors
-import com.tencent.weishi.util.AppLog
+import com.tencent.weishi.core.prefs.AppSettings
+import com.tencent.weishi.core.common.AppExecutors
+import com.tencent.weishi.core.common.AppLog
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.nio.charset.StandardCharsets

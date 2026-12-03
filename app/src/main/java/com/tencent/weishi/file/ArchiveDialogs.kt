@@ -3,7 +3,7 @@ package com.tencent.weishi.file
 import android.os.Build
 import android.os.Environment
 import android.widget.Toast
-import com.tencent.weishi.util.AppLog
+import com.tencent.weishi.core.common.AppLog
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth

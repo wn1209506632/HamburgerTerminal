@@ -1,0 +1,39 @@
+plugins {
+    alias(libs.plugins.android.library)
+    alias(libs.plugins.kotlin.android)
+}
+
+// :core:common —— 全应用共用的基础设施（AppExecutors / AppLog / ShellEscape）。
+//
+// buildFeatures.buildConfig = true 是必需的：AppLog 用 BuildConfig.DEBUG 决定是否输出
+// d/v 级日志。BuildConfig 由本模块自己生成（com.tencent.weishi.core.common.BuildConfig），
+// 因此 AppLog 里不再 import 其他模块的 BuildConfig。
+//
+// testOptions.unitTests.returnDefaultValues = true：ShellEscapeTest 覆盖 base64 分支时
+// 会碰到 android.util.Base64，纯 JVM 单测必须让它返回默认值而不是抛 "not mocked"
+// （与 :app 的口径保持一致）。
+android {
+    namespace = 'com.tencent.weishi.core.common'
+    compileSdk = 36
+
+    defaultConfig {
+        minSdk = 26
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+    kotlinOptions {
+        jvmTarget = '11'
+    }
+    buildFeatures {
+        buildConfig = true
+    }
+    testOptions {
+        unitTests.returnDefaultValues = true
+    }
+}
+
+dependencies {
+    testImplementation libs.junit
+}

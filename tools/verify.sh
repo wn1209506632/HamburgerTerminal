@@ -3,7 +3,7 @@
 # 汉堡终端 · P0 本地 verify 门禁
 #
 # 一条命令回答「我这次改动有没有把东西改坏」，由 5 个 job 组成：
-#   1. unit      : 纯 JVM 单测（4 个测试类 / 37 条断言）
+#   1. unit      : 纯 JVM 单测（跨模块汇总：:app 4 类 / :core:common 1 类，共 37 条）
 #   2. contrast   : WCAG AA 对比度审计（ContrastTest 顺带产出报告）
 #   3. assemble   : :app:assembleDebug 必须能出包
 #   4. lint       : :app:lintDebug（非阻断，只归档报告，因为存量告警未清理）
@@ -13,7 +13,7 @@
 # 退出码：0 = 全部通过；1 = 有阻断项失败；2 = 环境/参数错误
 #
 # 用法：
-#   ./tools/verify.sh                 # 全量
+#   ./tools/verify.sh                 # 全量（单测同时跑 :app 与 :core:common）
 #   ./tools/verify.sh --fast          # 只跑单测 + 棘轮（跳过 assemble / lint）
 #   ./tools/verify.sh --no-lint       # 跳过 lint
 #   ./tools/verify.sh --print-baseline# 打印当前实测计数，用于更新 quality-baseline.env
@@ -29,6 +29,9 @@ SANDBOX="D:/Hermes/cache/runs/20261203-hamburger/phase-p0"
 LOG_DIR="$SANDBOX/logs"
 EVIDENCE_DIR="$SANDBOX/evidence"
 MAIN_SRC="$REPO_ROOT/app/src/main/java/com/tencent/weishi"
+# 测试源码可能在多个模块（:app 与 :core:*），棘轮必须统计全部，否则拆分模块会
+# 让 @Test 计数凭空掉下来，触发假红。
+TEST_ROOTS=$(find "$REPO_ROOT" -type d -path "*/src/test/java" -not -path "*/build/*" 2>/dev/null | sort)
 TEST_SRC="$REPO_ROOT/app/src/test/java"
 BASELINE_FILE="$REPO_ROOT/tools/quality-baseline.env"
 GRADLE_ARGS="${GRADLE_ARGS:-}"
@@ -102,8 +105,8 @@ print_baseline_now() {
   echo "HARDCODED_FONT_SIZE_MAX=$(count_matches 'fontSize *= *[0-9]+(\.[0-9]+)?\.sp' "$MAIN_SRC")"
   echo "TOAST_MAX=$(count_matches 'Toast\.makeText' "$MAIN_SRC")"
   echo "EXECSU_IN_FILE_MAX=$(count_matches 'execSu\(' "$MAIN_SRC/file")"
-  echo "MIN_UNIT_TESTS=$(count_matches '@Test' "$TEST_SRC")"
-  echo "MIN_TEST_CLASSES=$(grep -rlE '@Test' --include='*.kt' "$TEST_SRC" 2>/dev/null | wc -l | tr -d ' ')"
+  echo "MIN_UNIT_TESTS=$(count_matches '@Test' $TEST_ROOTS)"
+  echo "MIN_TEST_CLASSES=$(grep -rlE '@Test' --include='*.kt' $TEST_ROOTS 2>/dev/null | wc -l | tr -d ' ')"
 }
 
 if [[ "$print_baseline" == "1" ]]; then
@@ -112,10 +115,11 @@ if [[ "$print_baseline" == "1" ]]; then
 fi
 
 # ── 1. 单元测试 ─────────────────────────────────────────────────────────────
-note "== [1/5] 单测：./gradlew :app:testDebugUnitTest =="
-if ( cd "$REPO_ROOT" && ./gradlew :app:testDebugUnitTest $GRADLE_ARGS ) >>"$LOG" 2>&1; then
+note "== [1/5] 单测：./gradlew :app:testDebugUnitTest :core:common:testDebugUnitTest =="
+# 单测随代码走：ShellEscapeTest 在 :core:common。总用例数必须仍是 37（app 28 + core:common 9）。
+if ( cd "$REPO_ROOT" && ./gradlew :app:testDebugUnitTest :core:common:testDebugUnitTest $GRADLE_ARGS ) >>"$LOG" 2>&1; then
   total=0; fails=0
-  for f in "$REPO_ROOT"/app/build/test-results/testDebugUnitTest/TEST-*.xml; do
+  for f in $(find "$REPO_ROOT" -path '*/build/test-results/testDebugUnitTest/TEST-*.xml' -not -path '*/.gradle/*' 2>/dev/null | sort); do
     [[ -f "$f" ]] || continue
     t=$(grep -o 'tests="[0-9]*"' "$f" | head -1 | tr -dc '0-9')
     x=$(grep -o 'failures="[0-9]*"' "$f" | head -1 | tr -dc '0-9')
@@ -210,20 +214,20 @@ check_max "裸 Color(0x…) 数"        "$(count_matches 'Color\(0x' --exclude-d
 check_max "硬编码字号数"            "$(count_matches 'fontSize *= *[0-9]+(\.[0-9]+)?\.sp' "$MAIN_SRC")" "$HARDCODED_FONT_SIZE_MAX"
 check_max "Toast.makeText 数"       "$(count_matches 'Toast\.makeText' "$MAIN_SRC")"       "$TOAST_MAX"
 check_max "file/ 内直调 execSu( 数"  "$(count_matches 'execSu\(' "$MAIN_SRC/file")"         "$EXECSU_IN_FILE_MAX"
-check_min "@Test 用例数"            "$(count_matches '@Test' "$TEST_SRC")"                 "$MIN_UNIT_TESTS"
-check_min "测试类文件数"            "$(grep -rlE '@Test' --include='*.kt' "$TEST_SRC" 2>/dev/null | wc -l | tr -d ' ')" "$MIN_TEST_CLASSES"
+check_min "@Test 用例数"            "$(count_matches '@Test' $TEST_ROOTS)"                 "$MIN_UNIT_TESTS"
+check_min "测试类文件数"            "$(grep -rlE '@Test' --include='*.kt' $TEST_ROOTS 2>/dev/null | wc -l | tr -d ' ')" "$MIN_TEST_CLASSES"
 
 # 安全守卫：测试源码里禁止调用递归删除/外部进程 API，也禁止字符串字面量里写绝对盘符路径。
 # 这两条是 D 盘被删那次事故的直接防线：单测只许用假路径（File("/sandbox/...")）与 File.separator 拼接。
 # 注意：不会误伤「把 rm -rf 当注入测试数据」的字符串 —— 只匹配真正的调用点。
-DESTRUCTIVE_HITS=$(grep -rnE 'deleteRecursive[[:space:]]*\(|deleteRecursively[[:space:]]*\(|\.rmtree\(|Runtime\.getRuntime\(\)\.exec' --include='*.kt' "$TEST_SRC" 2>/dev/null | wc -l | tr -d ' ')
+DESTRUCTIVE_HITS=$(grep -rnE 'deleteRecursive[[:space:]]*\(|deleteRecursively[[:space:]]*\(|\.rmtree\(|Runtime\.getRuntime\(\)\.exec' --include='*.kt' $TEST_ROOTS 2>/dev/null | wc -l | tr -d ' ')
 if [[ "$DESTRUCTIVE_HITS" -eq 0 ]]; then
   ok "测试源码无递归删除/进程执行调用"
 else
   bad "测试源码出现递归删除/进程执行调用 $DESTRUCTIVE_HITS 处 —— 单测不许碰真实文件系统"
 fi
 
-DRIVE_HITS=$(grep -rnE '"[A-Za-z]:[\\/]' --include='*.kt' "$TEST_SRC" 2>/dev/null | wc -l | tr -d ' ')
+DRIVE_HITS=$(grep -rnE '"[A-Za-z]:[\\/]' --include='*.kt' $TEST_ROOTS 2>/dev/null | wc -l | tr -d ' ')
 if [[ "$DRIVE_HITS" -eq 0 ]]; then
   ok "测试源码无绝对盘符路径字面量"
 else

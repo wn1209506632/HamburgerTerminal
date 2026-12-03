@@ -1,10 +1,10 @@
 package com.tencent.weishi.file
 
 import androidx.collection.LruCache
-import com.tencent.weishi.prefs.AppSettings
+import com.tencent.weishi.core.prefs.AppSettings
 import com.tencent.weishi.root.RootShell
-import com.tencent.weishi.util.AppExecutors
-import com.tencent.weishi.util.AppLog
+import com.tencent.weishi.core.common.AppExecutors
+import com.tencent.weishi.core.common.AppLog
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.suspendCancellableCoroutine

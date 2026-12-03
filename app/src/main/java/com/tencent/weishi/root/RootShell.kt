@@ -1,8 +1,8 @@
 package com.tencent.weishi.root
 
 import android.util.Base64
-import com.tencent.weishi.util.AppLog
-import com.tencent.weishi.util.ShellEscape
+import com.tencent.weishi.core.common.AppLog
+import com.tencent.weishi.core.common.ShellEscape
 import java.io.BufferedReader
 import java.io.File
 import java.io.IOException
@@ -256,7 +256,7 @@ object RootShell {
 
     /** 后台预热交互式 su 前缀，缩短首次打开终端的等待。 */
     fun warmInteractiveSuCache() {
-        com.tencent.weishi.util.AppExecutors.executeIo {
+        com.tencent.weishi.core.common.AppExecutors.executeIo {
             try {
                 SuResolver.ensureInitialized()
                 if (isAvailable()) {

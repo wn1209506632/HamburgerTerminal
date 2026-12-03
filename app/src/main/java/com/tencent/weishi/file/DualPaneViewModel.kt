@@ -6,7 +6,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
-import com.tencent.weishi.prefs.AppSettings
+import com.tencent.weishi.core.prefs.AppSettings
 import java.io.File
 import java.util.ArrayDeque
 

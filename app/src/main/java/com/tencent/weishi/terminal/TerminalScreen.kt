@@ -58,7 +58,7 @@ import androidx.compose.ui.unit.sp
 import com.tencent.weishi.R
 import com.tencent.weishi.embedded.EmbeddedTermuxEnv
 import com.tencent.weishi.root.RootShell
-import com.tencent.weishi.util.ShellEscape
+import com.tencent.weishi.core.common.ShellEscape
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -328,7 +328,7 @@ fun TerminalScreen(
                 termColumns = termCols,
                 termRows = termRows
             )
-            com.tencent.weishi.util.AppLog.d(
+            com.tencent.weishi.core.common.AppLog.d(
                 "WeishiTerminal",
                 "runScript cwd=${shellQuote(initialCwd)} root=$runScriptAsRoot extEnv=$scriptExtensionEnv " +
                     "execKind=$execKind cmdLen=${runCmd.length}"

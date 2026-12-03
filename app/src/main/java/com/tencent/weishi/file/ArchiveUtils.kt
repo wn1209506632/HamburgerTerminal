@@ -2,7 +2,7 @@ package com.tencent.weishi.file
 
 import android.os.Environment
 import com.tencent.weishi.root.RootShell
-import com.tencent.weishi.util.AppLog
+import com.tencent.weishi.core.common.AppLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
