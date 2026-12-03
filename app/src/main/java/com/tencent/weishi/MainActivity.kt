@@ -2,12 +2,14 @@ package com.tencent.weishi
 
 import android.Manifest
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -22,6 +24,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -54,6 +57,9 @@ class MainActivity : ComponentActivity() {
     // 用于触发外部Intent处理的状态
     private val externalPathState = mutableStateOf<Pair<String?, Boolean>?>(null)
 
+    /** 全局 UI 偏好；状态栏图标明暗要读它，不能读系统的 uiMode */
+    private lateinit var appSettings: AppSettings
+
     override fun onCreate(savedInstanceState: Bundle?) {
         // 官方 SplashScreen API：必须在 super.onCreate 之前调用
         val splashScreen = installSplashScreen()
@@ -61,7 +67,8 @@ class MainActivity : ComponentActivity() {
         splashScreen.setKeepOnScreenCondition { !splashReady.value }
 
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        appSettings = AppSettings(this)
+        applySystemBarTheme(isDark = appSettings.useDarkTheme)
         
         // 启用高刷新率（120Hz/90Hz）
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
@@ -82,7 +89,6 @@ class MainActivity : ComponentActivity() {
         handleExternalIntent(intent)
         
         setContent {
-            val appSettings = remember { AppSettings(applicationContext) }
             var useDarkTheme by remember { mutableStateOf(appSettings.useDarkTheme) }
             MiniDualFileTheme(useDarkTheme = useDarkTheme) {
                 Surface(modifier = Modifier.fillMaxSize()) {
@@ -184,6 +190,8 @@ class MainActivity : ComponentActivity() {
                                 onDarkThemeChange = {
                                     appSettings.useDarkTheme = it
                                     useDarkTheme = it
+                                    // 设置里切深浅不重建 Activity：立即同步系统栏图标，避免等下一次冷启
+                                    applySystemBarTheme(isDark = it)
                                 },
                                 onOpenTerminal = { cwd, script, runAsRoot, extensionEnv ->
                                     val s = script ?: ""
@@ -253,6 +261,36 @@ class MainActivity : ComponentActivity() {
     }
 
     
+    /**
+     * 状态栏 / 导航栏样式：图标明暗只认 **App 自己的深浅主题**。
+     *
+     * `SystemBarStyle.auto(lightScrim, darkScrim) { detectDarkMode }` 的语义容易写反：
+     *   - lambda 返回 **true** → 视为深色背景，用 darkScrim，配 **浅色图标**；
+     *   - lambda 返回 **false** → 浅色背景，用 lightScrim，配 **深色图标**。
+     * 所以这里直接返回 `isDark`，不要取反。
+     *
+     * 为什么不能沿用无参 [enableEdgeToEdge]：它的默认 detectDarkMode 读的是
+     * `resources.configuration.uiMode`，即「系统深色模式」，而本 App 的深浅由
+     * AppSettings.useDarkTheme 独立控制。两者不一致时（系统浅色 + App 深色，或反之）
+     * 图标与背景同色，状态栏整条看不见。
+     *
+     * 背景两个 scrim 都取 TRANSPARENT：状态栏交给 Compose 的 Surface 上色，
+     * 深浅两套都自然贴合。旧 ROM（API 26-28）上导航栏透明可能对比度不足，
+     * 但 DualPaneFileScreen 已用 navigationBars padding 抬升底栏，可接受。
+     */
+    private fun applySystemBarTheme(isDark: Boolean) {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { isDark },
+            navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { isDark }
+        )
+        // 双保险：部分 ROM（实测 Realme ColorOS）在运行中改 scrim 后不重发图标外观，
+        // 直接写 InsetsController，设置页切深浅立刻跟上，不需要重建 Activity。
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !isDark
+            isAppearanceLightNavigationBars = !isDark
+        }
+    }
+
     /**
      * 处理外部Intent。
      *
