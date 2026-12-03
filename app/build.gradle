@@ -85,6 +85,14 @@ android {
         compose = true
         buildConfig = true
     }
+
+    // P0 安全网：纯 JVM 单测（app/src/test）默认跑在 mockable android.jar 上。
+    // returnDefaultValues = true 让 android.util.Log / Base64 等返回默认值而不是抛
+    // "not mocked" —— 这样纯逻辑（ShellEscape 的 base64 分支、AppLog 调用）也能在 JVM 里跑，
+    // 无需 Robolectric。注意：它只影响 app/src/test，instrumented 测试不受影响。
+    testOptions {
+        unitTests.returnDefaultValues = true
+    }
     
     // 配置 CMake（C++ 原生库）
     externalNativeBuild {
