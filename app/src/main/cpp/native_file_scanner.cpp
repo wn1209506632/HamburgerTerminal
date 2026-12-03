@@ -27,6 +27,42 @@ static std::string wrapSuShell(const std::string& body) {
     return std::string(kSuPathExport) + body;
 }
 
+namespace {
+
+/**
+ * POSIX sh 单引号转义：把任意字符串变成**一个** shell 单词。
+ *
+ * 单引号内部不允许出现单引号，所以把 ' 写成 '\''（关引号 + 转义的单引号 + 重新开引号）。
+ * 这样路径里的空格、双引号、$、反引号、换行、单引号都只会是普通字符，
+ * 不会被任何一层 shell 当成命令分隔符。
+ *
+ * 用法约定（重要，分两层）：
+ *   1) 完整脚本 script 用 shellQuote(script) 包成一个参数交给 `su -c`；
+ *   2) 脚本内部的路径再用 shellQuote(path) 各自包成独立单词。
+ * 外层 popen 的 sh 只剥掉第 1 层的引号，把脚本原样交给 su；
+ * su 启动的 sh 再按第 2 层的引号解析。两层各自成立，互不干扰。
+ *
+ * 修复的漏洞（P0）：原先写成 `su -c 'cd "<path>" ...'`，路径里只要有一个
+ * 单引号就能提前结束外层单引号，其后的内容被当成 root 命令执行。
+ */
+std::string shellQuote(const std::string& value) {
+    std::string out;
+    out.reserve(value.size() + 8);
+    out += '\'';
+    for (size_t i = 0; i < value.size(); i++) {
+        const char c = value[i];
+        if (c == '\'') {
+            out += "'\\''";
+        } else {
+            out += c;
+        }
+    }
+    out += '\'';
+    return out;
+}
+
+} // namespace
+
 // 全局 su 路径缓存
 static std::string g_su_path;
 static bool g_su_path_resolved = false;
@@ -298,15 +334,17 @@ static void enrichEntriesStatRoot(const std::string& dir, std::vector<FileEntry>
     }
 
     // 使用 std::string 动态拼接，避免固定缓冲区截断（/data/data 可达 200+ 条目）
-    std::string inner;
-    inner.reserve(su_cmd.size() + dir.size() + names.size() + 64);
-    inner += su_cmd;
-    inner += " 'cd \"";
-    inner += dir;
-    inner += "\" 2>/dev/null && stat -c \"%n|%s|%Y|%F|%a\" ";
-    inner += names;
-    inner += " 2>/dev/null'";
-    std::string cmd = wrapSuShell(inner);
+    // P0 注入修复：不再手工套单引号。脚本整体经 shellQuote 交给 su -c，
+    // 目录路径单独 shellQuote 成内层一个单词（原先 cd "<dir>" 的形式，路径里
+    // 一个 ' 就会提前结束外层单引号，把后面当成 root 命令执行）。
+    std::string script;
+    script.reserve(su_cmd.size() + dir.size() + names.size() + 64);
+    script += "cd ";
+    script += shellQuote(dir);
+    script += " 2>/dev/null && stat -c '%n|%s|%Y|%F|%a' ";
+    script += names;
+    script += " 2>/dev/null";
+    std::string cmd = wrapSuShell(su_cmd + " " + shellQuote(script));
 
     FILE* pipe = popen(cmd.c_str(), "r");
     if (!pipe) return;
@@ -357,12 +395,11 @@ static void enrichEntriesStatRoot(const std::string& dir, std::vector<FileEntry>
 
     LOGD("Stat fallback: using ls -la for %s (%zu entries)", dir.c_str(), entries.size());
 
-    std::string ls_inner;
-    ls_inner += su_cmd;
-    ls_inner += " 'ls -la \"";
-    ls_inner += dir;
-    ls_inner += "\" 2>/dev/null'";
-    std::string ls_cmd = wrapSuShell(ls_inner);
+    std::string ls_script;
+    ls_script += "ls -la ";
+    ls_script += shellQuote(dir);
+    ls_script += " 2>/dev/null";
+    std::string ls_cmd = wrapSuShell(su_cmd + " " + shellQuote(ls_script));
 
     FILE* ls_pipe = popen(ls_cmd.c_str(), "r");
     if (!ls_pipe) return;
@@ -457,14 +494,14 @@ static bool scanRoot(const std::string& path, std::vector<FileEntry>& entries) {
     LOGD("Attempting ROOT scan: %s", path.c_str());
 
     std::string su_cmd = getSuCommand();
-    // 用 std::string 动态拼接，避免固定 char[] 截断长路径
-    std::string inner;
-    inner.reserve(su_cmd.size() + path.size() + 64);
-    inner += su_cmd;
-    inner += " 'ls -1Ap \"";
-    inner += path;
-    inner += "\" 2>/dev/null'";
-    std::string cmd = wrapSuShell(inner);
+    // 用 std::string 动态拼接，避免固定 char[] 截断长路径（P0 注入修复：
+    // 路径改由 shellQuote 转义成内层一个单词，脚本整体再交给 su -c）。
+    std::string script;
+    script.reserve(su_cmd.size() + path.size() + 64);
+    script += "ls -1Ap ";
+    script += shellQuote(path);
+    script += " 2>/dev/null";
+    std::string cmd = wrapSuShell(su_cmd + " " + shellQuote(script));
 
     LOGD("Executing ROOT command: %s", cmd.c_str());
 
@@ -892,10 +929,14 @@ Java_com_tencent_weishi_file_NativeFileScanner_canAccessDirectoryNative(
     } else {
         // 2. 普通权限失败，尝试 ROOT（使用智能 su 命令）
         std::string su_cmd = getSuCommand();
-        char cmd[512];
-        snprintf(cmd, sizeof(cmd), "%s 'test -d \"%s\" && echo 1'", su_cmd.c_str(), path);
+        // P0 注入修复：路径经 shellQuote 转义；同时改用 std::string 拼接，
+        // 消除 char[512] 在超长路径下 snprintf 静默截断（截断会把命令切坏）。
+        std::string script = "test -d ";
+        script += shellQuote(path);
+        script += " && echo 1";
+        std::string cmd = wrapSuShell(su_cmd + " " + shellQuote(script));
 
-        FILE* pipe = popen(wrapSuShell(cmd).c_str(), "r");
+        FILE* pipe = popen(cmd.c_str(), "r");
         if (pipe) {
             char buffer[16];
             if (fgets(buffer, sizeof(buffer), pipe) != nullptr) {
@@ -947,10 +988,14 @@ Java_com_tencent_weishi_file_NativeFileScanner_getFileCountNative(
     } else {
         // 2. 普通权限失败，使用 ROOT（不判断，直接尝试）
         std::string su_cmd = getSuCommand();
-        char cmd[2048];
-        snprintf(cmd, sizeof(cmd), "%s 'ls -1A \"%s\" 2>/dev/null | wc -l'", su_cmd.c_str(), path);
+        // P0 注入修复：同 canAccessDirectoryNative——shellQuote 转义路径，
+        // 并去掉 char[2048] 的 snprintf 截断风险（超长路径会被静默切断）。
+        std::string script = "ls -1A ";
+        script += shellQuote(path);
+        script += " 2>/dev/null | wc -l";
+        std::string cmd = wrapSuShell(su_cmd + " " + shellQuote(script));
 
-        FILE* pipe = popen(wrapSuShell(cmd).c_str(), "r");
+        FILE* pipe = popen(cmd.c_str(), "r");
         if (pipe) {
             char buffer[32];
             if (fgets(buffer, sizeof(buffer), pipe) != nullptr) {

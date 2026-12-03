@@ -71,6 +71,34 @@ import java.io.File
 import kotlin.math.abs
 import kotlin.math.sqrt
 
+/** 父目录占位行的展示名。 */
+internal const val PARENT_ENTRY_LABEL = ".."
+
+/**
+ * 过滤掉父目录占位行（".."），只留真正可参与多选的条目。
+ *
+ * 为什么必须过滤：占位行的 [ListedItem.file] 指向当前目录的**父目录**本身，
+ * 一旦它混进 vm 的 selection，批量删除/移动/压缩就会作用到父目录整棵树
+ * （在 /sdcard 之类的目录里等于一次手势删掉整张卡）。
+ *
+ * 为什么放在 UI 层：DualPaneViewModel 的 toggleSelect / selectRange /
+ * handleItemClick 会把入参原样写进 selection，自身不做任何校验，而 VM 不在
+ * 本次改动范围内，所以在这三个 VM 调用点的上游统一收口——凡是要交给 VM 的
+ * 「列表」都先过本函数，凡是要交给 VM 的「单个 entry」都先用
+ * [isSelectableEntry] 判一次。
+ *
+ * 配套注意：过滤后的列表比 displayedItems 短，LazyColumn 的 rowIndex 与可选项
+ * 索引**不再相等**，滑选的 anchorIndex / rowsMoved 必须基于过滤后的列表重算，
+ * 否则会选中相邻的错误行。
+ */
+internal fun List<ListedItem>.selectableForSelection(): List<ListedItem> {
+    if (none { it.displayName == PARENT_ENTRY_LABEL }) return this
+    return filterNot { it.displayName == PARENT_ENTRY_LABEL }
+}
+
+/** 该条目是否允许参与多选与批量操作：父目录占位行永远不允许。 */
+internal fun ListedItem.isSelectableEntry(): Boolean = displayName != PARENT_ENTRY_LABEL
+
 /**
  * 左滑选中手势配置
  *
@@ -137,11 +165,25 @@ internal fun FilePane(
                     sizeBytes = 0L,
                     modifiedMs = p.lastModified().coerceAtLeast(0L),
                     permissionDisplay = null,
-                    displayName = ".."
+                    displayName = PARENT_ENTRY_LABEL
                 )
             ) + items
         } else {
             items
+        }
+    }
+
+    // ── P0 防御（UI 侧收口）：可多选条目 + 路径→可选项索引 ──
+    // 1) selectableItems 是去掉 ".." 之后的列表，所有交给 vm.toggleSelect /
+    //    vm.selectRange / vm.handleItemClick 的列表都用它；
+    // 2) selectableIndexByPath 把「行」映射到「可选项索引」，滑选的 anchorIndex
+    //    与 handleItemClick 的 clickedIndex 都取这里的值，避免 ".." 行让索引偏移一位；
+    // 3) ".." 行不会出现在映射里（值为 null），各处据此直接跳过选择逻辑，
+    //    但它在 displayedItems 里仍然存在，点击照样能进入父目录。
+    val selectableItems = remember(displayedItems) { displayedItems.selectableForSelection() }
+    val selectableIndexByPath = remember(selectableItems) {
+        HashMap<String, Int>(selectableItems.size * 2 + 1).apply {
+            selectableItems.forEachIndexed { index, item -> put(item.file.absolutePath, index) }
         }
     }
 
@@ -246,6 +288,8 @@ internal fun FilePane(
                     )
                     
                     val selected = selection.contains(entry.file)
+                    // 该行在「可选项列表」中的索引；null 表示这是 ".." 占位行（不参与多选）
+                    val selectableIndex = selectableIndexByPath[entry.file.absolutePath]
                     val (painter, typeTint) = FileTypeIcon.painterFor(entry)
                     val nameLine = entry.displayName ?: entry.file.name
                     val timeStr = FileIoUtils.formatDisplayTime(entry.modifiedMs)
@@ -338,7 +382,7 @@ internal fun FilePane(
                                 color = backgroundColor,
                                 shape = RoundedCornerShape(8.dp)
                             )
-                            .pointerInput(paneIndex, rowIndex) {
+                            .pointerInput(paneIndex, rowIndex, selectableIndex) {
                                 val slop = viewConfiguration.touchSlop
                                 awaitEachGesture {
                                     val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -346,7 +390,10 @@ internal fun FilePane(
                                     isDragging = false
                                     var committed = false
                                     var released = false
-                                    val anchorIndex = rowIndex
+                                    // 锚点必须是「可选项索引」而不是 rowIndex：displayedItems
+                                    // 头部多了 ".." 占位行，两者会差一位，直接拿 rowIndex 会
+                                    // 选中相邻的错误条目。null 表示本行是 ".."，禁止滑选。
+                                    val anchorIndex = selectableIndex
 
                                     // 估算行高（用于连续多选时计算手指所在行）
                                     val rowStride = run {
@@ -372,6 +419,9 @@ internal fun FilePane(
                                         if (!committed && distance > slop * 2f) {
                                             val cosAngle = if (distance > 0f) absDx / distance else 0f
                                             if (cosAngle >= SwipeToSelectConfig.ANGLE_THRESHOLD_COS && dx < -swipeThresholdPx) {
+                                                // P0 防御：父目录占位行不参与滑选，整段手势直接作废
+                                                // （".." 的 file 指向父目录，被选中后批量删除会误删父目录）。
+                                                if (anchorIndex == null) break
                                                 committed = true
                                                 isDragging = true
                                                 onActivate()
@@ -390,11 +440,14 @@ internal fun FilePane(
                                             change.consume()
 
                                             // ── 连续滑动多选：上下滑动选中路径范围内全部条目 ──
-                                            if (absDy > slop && rowStride > 0f) {
+                                            // 范围必须落在「可选项列表」上：列表与索引都换成过滤后的
+                                            // 版本，".." 才不会因为行号偏移被选中（P0 误删根因）。
+                                            val anchor = anchorIndex
+                                            if (anchor != null && absDy > slop && rowStride > 0f) {
                                                 val rowsMoved = (dy / rowStride).toInt()
-                                                val targetIndex = (anchorIndex + rowsMoved)
-                                                    .coerceIn(0, displayedItems.size - 1)
-                                                vm.selectRange(paneIndex, displayedItems, anchorIndex, targetIndex)
+                                                val targetIndex = (anchor + rowsMoved)
+                                                    .coerceIn(0, selectableItems.size - 1)
+                                                vm.selectRange(paneIndex, selectableItems, anchor, targetIndex)
                                             }
                                         }
                                     }
@@ -407,13 +460,22 @@ internal fun FilePane(
                             .combinedClickable(
                                 onClick = {
                                     onActivate()
-                                    if (selected) {
+                                    // P0 防御：父目录占位行（".."）只负责「进入上级」，
+                                    // 永远不进选择逻辑——否则批量删除/移动/压缩会作用到父目录整棵树。
+                                    if (!entry.isSelectableEntry()) {
+                                        onChangeDir(entry.file)
+                                    } else if (selected) {
                                         // 已选中 → 仅取消该项
                                         vm.toggleSelect(paneIndex, entry.file)
                                         if (selection.isEmpty()) vm.clearSelection(paneIndex)
                                     } else if (selection.isNotEmpty()) {
-                                        // 已有选中项 → 范围选中
-                                        vm.handleItemClick(paneIndex, entry.file, displayedItems, rowIndex)
+                                        // 已有选中项 → 范围选中（列表与索引都基于可选项）
+                                        vm.handleItemClick(
+                                            paneIndex,
+                                            entry.file,
+                                            selectableItems,
+                                            selectableIndex ?: 0
+                                        )
                                     } else {
                                         // 无选中 → 正常打开文件/目录
                                         when {
@@ -440,7 +502,9 @@ internal fun FilePane(
                                 },
                                 onLongClick = {
                                     onActivate()
-                                    menuOpen = true
+                                    // 同一根因的残留：长按菜单里有删除/压缩/移动，
+                                    // 对 ".." 打开菜单等于给了「删掉父目录」的入口，故不弹出。
+                                    if (entry.isSelectableEntry()) menuOpen = true
                                 }
                             )
                             .padding(horizontal = 8.dp, vertical = 10.dp),

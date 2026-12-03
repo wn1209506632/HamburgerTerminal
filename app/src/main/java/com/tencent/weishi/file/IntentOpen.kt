@@ -427,7 +427,13 @@ object IntentOpen {
             val targetFile = File(cacheDir, sourceFile.name)
             
             // 使用 Root 复制文件
-            val copyCommand = "cp '${sourceFile.absolutePath}' '${targetFile.absolutePath}' && chmod 644 '${targetFile.absolutePath}'"
+            // 安全（P0）：路径必须经 RootShell.shellSingleQuote 转义后再拼命令。
+            // 原来用字符串插值把路径直接塞进 cp 的单引号里，文件名里只要有一个
+            // 单引号就能闭合引号边界，把后面的内容变成以 root 执行的任意命令（命令注入）。
+            // shellSingleQuote 走 util/ShellEscape，把 ' 换成 '\''，是项目内统一做法。
+            val srcQuoted = com.tencent.weishi.root.RootShell.shellSingleQuote(sourceFile.absolutePath)
+            val dstQuoted = com.tencent.weishi.root.RootShell.shellSingleQuote(targetFile.absolutePath)
+            val copyCommand = "cp $srcQuoted $dstQuoted && chmod 644 $dstQuoted"
             val result = com.tencent.weishi.root.RootShell.execSu(copyCommand, 30000L)
             
             // 检查复制是否成功
