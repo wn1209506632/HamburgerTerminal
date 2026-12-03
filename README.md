@@ -101,4 +101,12 @@ release.keyPassword=你的key口令
 
 ## License
 
-本项目仅供学习交流使用。
+Copyright (C) 2026 wn1209506632
+
+本项目以 **GNU General Public License v3.0** 发布，全文见 [LICENSE](LICENSE)。
+
+### 第三方组件
+
+- **Termux `terminal-emulator` / `terminal-view`**（`com.termux.termux-app`）——GPL-3.0，
+  用于终端 PTY（`libtermux.so` 的 forkpty）与 VT 仿真渲染。上游：https://github.com/termux/termux-app
+- 其余依赖见 `gradle/libs.versions.toml`。
