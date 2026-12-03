@@ -7,8 +7,7 @@ plugins {
 android {
     namespace 'com.tencent.weishi'
     compileSdk 36
-    ndkVersion "29.0.14206865"  // 使用最新的 NDK r29
-    ndkPath "C:\\Users\\Administrator\\Android\\Sdk\\ndk\\android-ndk-r29"  // 指定 NDK 路径
+    ndkVersion "29.0.14206865"  // 使用最新的 NDK r29（由 SDK 目录解析，勿写死 ndkPath）
 
     defaultConfig {
         applicationId "com.tencent.weishi"
