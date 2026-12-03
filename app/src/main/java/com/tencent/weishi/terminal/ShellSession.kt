@@ -1,8 +1,8 @@
 package com.tencent.weishi.terminal
 
 import android.os.Environment
-import com.tencent.weishi.root.RootShell
-import com.tencent.weishi.root.SuResolver
+import com.tencent.weishi.core.root.RootShell
+import com.tencent.weishi.core.root.SuResolver
 import java.io.File
 import java.io.BufferedReader
 import java.io.InputStreamReader

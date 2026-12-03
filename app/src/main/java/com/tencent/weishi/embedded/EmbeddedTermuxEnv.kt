@@ -1,7 +1,7 @@
 package com.tencent.weishi.embedded
 
 import android.content.Context
-import com.tencent.weishi.root.RootShell
+import com.tencent.weishi.core.root.RootShell
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File

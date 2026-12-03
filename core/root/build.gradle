@@ -1,0 +1,41 @@
+plugins {
+    alias(libs.plugins.android.library)
+    alias(libs.plugins.kotlin.android)
+}
+
+// :core:root —— root 能力（SuResolver / RootShell）与对 native 扫描器的桥。
+//
+// 拆这个模块的目的：打断 root ↔ file 的循环依赖。
+// 旧形态里 :app 的 root 包（SuResolver）直接 import 了同模块 file 包的 NativeFileScanner，
+// 而 NativeFileScanner 又反手用全限定名调 SuResolver / RootShell —— 同一个 :app 模块内部
+// 也说不清谁是下层。现在方向固定为：
+//
+//   :core:root  ──> :core:common / :core:prefs       （不 import 任何 com.tencent.weishi.file.*）
+//   :app        ──> :core:root                       （NativeFileScanner 实现 SuPathSink 并自注册）
+//
+// SuPathSink / SuPathBridge 是本模块唯一允许「由上层注入」的出口：
+// SuResolver 只调 SuPathBridge.publish(...)，永远不认识 NativeFileScanner。
+android {
+    namespace = 'com.tencent.weishi.core.root'
+    compileSdk = 36
+
+    defaultConfig {
+        minSdk = 26
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+    kotlinOptions {
+        jvmTarget = '11'
+    }
+}
+
+dependencies {
+    implementation project(':core:common')
+    implementation project(':core:prefs')
+    // SuResolver.currentVersionCode() 用 PackageInfoCompat 读 versionCode（minSdk 26 不能直接
+    // 用 longVersionCode，那是 API 28 的方法）。androidx.core 原本是 :app 自己带进来的，
+    // 拆模块后 :core:root 必须自己声明，否则这个模块无法独立编译。
+    implementation libs.androidx.core.ktx
+}

@@ -414,7 +414,7 @@ object IntentOpen {
     private fun tryRootCopy(context: Context, sourceFile: File): Boolean {
         return try {
             // 直接使用 RootShell
-            if (!com.tencent.weishi.root.RootShell.isAvailable()) {
+            if (!com.tencent.weishi.core.root.RootShell.isAvailable()) {
                 return false
             }
             
@@ -431,10 +431,10 @@ object IntentOpen {
             // 原来用字符串插值把路径直接塞进 cp 的单引号里，文件名里只要有一个
             // 单引号就能闭合引号边界，把后面的内容变成以 root 执行的任意命令（命令注入）。
             // shellSingleQuote 走 util/ShellEscape，把 ' 换成 '\''，是项目内统一做法。
-            val srcQuoted = com.tencent.weishi.root.RootShell.shellSingleQuote(sourceFile.absolutePath)
-            val dstQuoted = com.tencent.weishi.root.RootShell.shellSingleQuote(targetFile.absolutePath)
+            val srcQuoted = com.tencent.weishi.core.root.RootShell.shellSingleQuote(sourceFile.absolutePath)
+            val dstQuoted = com.tencent.weishi.core.root.RootShell.shellSingleQuote(targetFile.absolutePath)
             val copyCommand = "cp $srcQuoted $dstQuoted && chmod 644 $dstQuoted"
-            val result = com.tencent.weishi.root.RootShell.execSu(copyCommand, 30000L)
+            val result = com.tencent.weishi.core.root.RootShell.execSu(copyCommand, 30000L)
             
             // 检查复制是否成功
             result.exitCode == 0 && targetFile.exists() && targetFile.canRead() && targetFile.length() > 0
@@ -580,7 +580,7 @@ object IntentOpen {
      */
     private fun tryInstallApk(context: Context, file: File): Boolean {
         // 优先尝试 Root 静默安装
-        if (com.tencent.weishi.root.RootShell.isAvailable()) {
+        if (com.tencent.weishi.core.root.RootShell.isAvailable()) {
             if (tryRootInstallApk(context, file)) {
                 return true
             }
@@ -631,7 +631,7 @@ object IntentOpen {
             }
             
             // 检查 Root 权限
-            if (!com.tencent.weishi.root.RootShell.isAvailable()) {
+            if (!com.tencent.weishi.core.root.RootShell.isAvailable()) {
                 Toast.makeText(context, "需要 Root 权限", Toast.LENGTH_SHORT).show()
                 return false
             }
@@ -639,8 +639,8 @@ object IntentOpen {
             Toast.makeText(context, "正在安装...", Toast.LENGTH_SHORT).show()
             
             // 使用 Root 权限读取文件大小
-            val apkPath = com.tencent.weishi.root.RootShell.shellSingleQuote(file.absolutePath)
-            val sizeCheck = com.tencent.weishi.root.RootShell.execSu("stat -c '%s' $apkPath 2>/dev/null || ls -l $apkPath 2>/dev/null | awk '{print \$5}'", 10000L)
+            val apkPath = com.tencent.weishi.core.root.RootShell.shellSingleQuote(file.absolutePath)
+            val sizeCheck = com.tencent.weishi.core.root.RootShell.execSu("stat -c '%s' $apkPath 2>/dev/null || ls -l $apkPath 2>/dev/null | awk '{print \$5}'", 10000L)
             val fileSize = sizeCheck.stdout.trim().toLongOrNull() ?: 0L
             
             if (fileSize == 0L) {
@@ -651,11 +651,11 @@ object IntentOpen {
             // 生成临时文件名
             val tmpFileName = "temp_install_${System.currentTimeMillis()}.apk"
             val tmpPath = "/data/local/tmp/$tmpFileName"
-            val tmpPathQuoted = com.tencent.weishi.root.RootShell.shellSingleQuote(tmpPath)
+            val tmpPathQuoted = com.tencent.weishi.core.root.RootShell.shellSingleQuote(tmpPath)
             
             // 复制文件到临时目录
             val copyCommand = "cp $apkPath $tmpPathQuoted && chmod 644 $tmpPathQuoted"
-            val copyResult = com.tencent.weishi.root.RootShell.execSu(copyCommand, 60000L)
+            val copyResult = com.tencent.weishi.core.root.RootShell.execSu(copyCommand, 60000L)
             
             if (copyResult.exitCode != 0) {
                 Toast.makeText(context, "复制文件失败: ${copyResult.stderr.take(50)}", Toast.LENGTH_LONG).show()
@@ -663,22 +663,22 @@ object IntentOpen {
             }
             
             // 验证复制后的文件大小
-            val copiedSizeCheck = com.tencent.weishi.root.RootShell.execSu("stat -c '%s' $tmpPathQuoted", 5000L)
+            val copiedSizeCheck = com.tencent.weishi.core.root.RootShell.execSu("stat -c '%s' $tmpPathQuoted", 5000L)
             val copiedSize = copiedSizeCheck.stdout.trim().toLongOrNull() ?: 0L
             
             if (copiedSize != fileSize) {
-                com.tencent.weishi.root.RootShell.execSu("rm -f $tmpPathQuoted", 5000L)
+                com.tencent.weishi.core.root.RootShell.execSu("rm -f $tmpPathQuoted", 5000L)
                 Toast.makeText(context, "文件复制不完整", Toast.LENGTH_SHORT).show()
                 return false
             }
             
             // 安装 APK
             val installCommand = "pm install -r -t -d -g $tmpPathQuoted"
-            val installResult = com.tencent.weishi.root.RootShell.execSu(installCommand, 120000L)
+            val installResult = com.tencent.weishi.core.root.RootShell.execSu(installCommand, 120000L)
             
             // 清理临时文件
             try {
-                com.tencent.weishi.root.RootShell.execSu("rm -f $tmpPathQuoted", 5000L)
+                com.tencent.weishi.core.root.RootShell.execSu("rm -f $tmpPathQuoted", 5000L)
             } catch (_: Exception) {}
             
             // 检查安装结果
@@ -711,9 +711,9 @@ object IntentOpen {
      */
     private fun verifyFileWithRoot(path: String): Boolean {
         return try {
-            if (!com.tencent.weishi.root.RootShell.isAvailable()) return false
-            val quoted = com.tencent.weishi.root.RootShell.shellSingleQuote(path)
-            val result = com.tencent.weishi.root.RootShell.execSu("[ -f $quoted ] && echo 1", 5000L)
+            if (!com.tencent.weishi.core.root.RootShell.isAvailable()) return false
+            val quoted = com.tencent.weishi.core.root.RootShell.shellSingleQuote(path)
+            val result = com.tencent.weishi.core.root.RootShell.execSu("[ -f $quoted ] && echo 1", 5000L)
             result.stdout.trim() == "1"
         } catch (e: Exception) {
             false

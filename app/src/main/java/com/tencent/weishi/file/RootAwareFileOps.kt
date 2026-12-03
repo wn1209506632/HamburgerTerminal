@@ -1,6 +1,6 @@
 package com.tencent.weishi.file
 
-import com.tencent.weishi.root.RootShell
+import com.tencent.weishi.core.root.RootShell
 import java.io.File
 
 /**

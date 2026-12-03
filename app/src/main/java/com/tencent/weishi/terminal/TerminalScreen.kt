@@ -57,7 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tencent.weishi.R
 import com.tencent.weishi.embedded.EmbeddedTermuxEnv
-import com.tencent.weishi.root.RootShell
+import com.tencent.weishi.core.root.RootShell
 import com.tencent.weishi.core.common.ShellEscape
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -225,7 +225,7 @@ private fun buildRunPendingPathCommand(
     return buildString {
         append("export PATH=").append(binDir).append(":\$PATH; ")
         if (runAsRoot) {
-            append("export PATH=").append(shellQuote(com.tencent.weishi.root.SuResolver.rootPathEnv()))
+            append("export PATH=").append(shellQuote(com.tencent.weishi.core.root.SuResolver.rootPathEnv()))
                 .append(":\$PATH; ")
         }
         append("export TERM=xterm-256color COLUMNS=").append(termColumns.coerceIn(40, 200))

@@ -2,7 +2,7 @@ package com.tencent.weishi.file
 
 import androidx.collection.LruCache
 import com.tencent.weishi.core.prefs.AppSettings
-import com.tencent.weishi.root.RootShell
+import com.tencent.weishi.core.root.RootShell
 import com.tencent.weishi.core.common.AppExecutors
 import com.tencent.weishi.core.common.AppLog
 import kotlinx.coroutines.flow.Flow
@@ -308,7 +308,7 @@ object FileLister {
 
             // 2) 仅 native 返回 null（真失败）时 → 回退 root shell 列目录
             AppLog.w(TAG, "Native scan returned null, fallback to root: $path")
-            val rootEntries = com.tencent.weishi.root.RootShell.listDirEntriesAsRoot(path)
+            val rootEntries = com.tencent.weishi.core.root.RootShell.listDirEntriesAsRoot(path)
             if (rootEntries.isNotEmpty()) {
                 val items = rootEntries.map { e ->
                     ListedItem(
@@ -352,7 +352,7 @@ object FileLister {
 
             // 2) 仅 native 返回 null 时 → 回退 root shell
             AppLog.w(TAG, "Native scan (raw) returned null, fallback to root: $path")
-            val rootEntries = com.tencent.weishi.root.RootShell.listDirEntriesAsRoot(path)
+            val rootEntries = com.tencent.weishi.core.root.RootShell.listDirEntriesAsRoot(path)
             if (rootEntries.isNotEmpty()) {
                 return rootEntries.map { e ->
                     ListedItem(

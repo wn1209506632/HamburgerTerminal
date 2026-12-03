@@ -39,7 +39,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import com.tencent.weishi.R
 import com.tencent.weishi.core.prefs.AppSettings
-import com.tencent.weishi.root.RootShell
+import com.tencent.weishi.core.root.RootShell
 import com.tencent.weishi.designsystem.MtFolderAccent
 import com.tencent.weishi.designsystem.MtLightFolderAccent
 import com.tencent.weishi.designsystem.MtTextSecondary
@@ -262,9 +262,9 @@ internal fun MtDialogs(
                             color = accentCol
                         )
                         LaunchedEffect(rootProbeKey) {
-                            com.tencent.weishi.root.SuResolver.ensureInitialized()
-                            com.tencent.weishi.root.RootShell.invalidateCache()
-                            rootAvailable = com.tencent.weishi.root.RootShell.isAvailable()
+                            com.tencent.weishi.core.root.SuResolver.ensureInitialized()
+                            com.tencent.weishi.core.root.RootShell.invalidateCache()
+                            rootAvailable = com.tencent.weishi.core.root.RootShell.isAvailable()
                         }
                         Text(
                             stringResource(
@@ -384,14 +384,14 @@ internal fun MtDialogs(
                         var currentSuPath by remember { mutableStateOf("…") }
                         var suAvailable by remember { mutableStateOf(false) }
                         LaunchedEffect(rootProbeKey) {
-                            com.tencent.weishi.root.SuResolver.ensureInitialized()
-                            com.tencent.weishi.root.RootShell.invalidateCache()
-                            currentSuPath = com.tencent.weishi.root.SuResolver.displaySuPath()
-                            suAvailable = com.tencent.weishi.root.RootShell.isAvailable()
+                            com.tencent.weishi.core.root.SuResolver.ensureInitialized()
+                            com.tencent.weishi.core.root.RootShell.invalidateCache()
+                            currentSuPath = com.tencent.weishi.core.root.SuResolver.displaySuPath()
+                            suAvailable = com.tencent.weishi.core.root.RootShell.isAvailable()
                         }
 
                         Text(
-                            "当前 su 路径: $currentSuPath（执行: ${com.tencent.weishi.root.SuResolver.execSuBinary()}）",
+                            "当前 su 路径: $currentSuPath（执行: ${com.tencent.weishi.core.root.SuResolver.execSuBinary()}）",
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.padding(vertical = 4.dp)
                         )
@@ -425,7 +425,7 @@ internal fun MtDialogs(
                             
                             TextButton(
                                 onClick = {
-                                    com.tencent.weishi.root.SuResolver.reset {
+                                    com.tencent.weishi.core.root.SuResolver.reset {
                                         rootProbeKey++
                                         refresh()
                                     }
@@ -438,7 +438,7 @@ internal fun MtDialogs(
                         
                         if (showSuPathDialog) {
                             val initialSu = settings.customSuPath
-                                ?: com.tencent.weishi.root.SuResolver.displaySuPath()
+                                ?: com.tencent.weishi.core.root.SuResolver.displaySuPath()
                                     .takeIf { it != "自动探测" }
                                 .orEmpty()
                             var suPathInput by remember(showSuPathDialog) { mutableStateOf(initialSu) }
@@ -475,7 +475,7 @@ internal fun MtDialogs(
                                         onClick = {
                                             if (suPathInput.isNotBlank()) {
                                                 settings.customSuPath = suPathInput.trim()
-                                                com.tencent.weishi.root.SuResolver.applyCustomSuPath(suPathInput) {
+                                                com.tencent.weishi.core.root.SuResolver.applyCustomSuPath(suPathInput) {
                                                     Toast.makeText(
                                                         context,
                                                         "已保存为默认 su 路径",
@@ -505,7 +505,7 @@ internal fun MtDialogs(
                     // 刷新按钮
                     TextButton(
                         onClick = {
-                            com.tencent.weishi.root.RootShell.invalidateCache()
+                            com.tencent.weishi.core.root.RootShell.invalidateCache()
                             rootProbeKey++
                             refresh()
                         },

@@ -1,6 +1,7 @@
 package com.tencent.weishi.file
 
 import com.tencent.weishi.core.common.AppLog
+import com.tencent.weishi.core.root.spi.SuPathBridge
 
 /**
  * 原生文件扫描器 - JNI 接口
@@ -9,8 +10,14 @@ import com.tencent.weishi.core.common.AppLog
  * - 自动尝试 ROOT（使用 ls -la 一次性输出，比循环 stat 快 3-5 倍）
  * - 不再判断是否需要 ROOT，直接并行尝试两种方式
  * - 支持多种 ROOT 管理器：KernelSU, Magisk, APatch 等
+ *
+ * 关于 [com.tencent.weishi.core.root.spi.SuPathSink]：:core:root 里的 SuResolver 需要在
+ * su 路径确定后把「执行体路径」同步给 native 层。旧实现是 SuResolver 直接 import 本类，
+ * 而本类又调 SuResolver —— 双向依赖，两者没法拆模块。现在本类实现 SuPathSink 并在
+ * so 加载成功后自注册到 [SuPathBridge]，:core:root 编译期不再认识 file 包。
+ * 注意本类的包名与 JNI 符号 `Java_com_tencent_weishi_file_NativeFileScanner_*` 写死绑定，**不能改**。
  */
-object NativeFileScanner {
+object NativeFileScanner : com.tencent.weishi.core.root.spi.SuPathSink {
     
     private const val TAG = "NativeFileScanner"
     private var isLibraryLoaded = false
@@ -20,6 +27,9 @@ object NativeFileScanner {
         try {
             System.loadLibrary("hamburger_native")
             isLibraryLoaded = true
+            // 库加载成功才注册 sink：SuPathBridge.publish() 会先问 isAvailable()，
+            // 没注册时 SuResolver 那边就是空操作，不会误触 JNI。
+            SuPathBridge.sink = this
             AppLog.d(TAG, "Native library loaded")
             // 不再在此处初始化 su，延迟到首次扫描时执行，加快冷启动
         } catch (e: UnsatisfiedLinkError) {
@@ -37,9 +47,9 @@ object NativeFileScanner {
         if (suInitialized) return
         try {
             suInitialized = true
-            com.tencent.weishi.root.SuResolver.ensureInitialized()
+            com.tencent.weishi.core.root.SuResolver.ensureInitialized()
             // 将 Kotlin 侧探测到的 su 执行路径同步给 C++ 层
-            val execBinary = com.tencent.weishi.root.SuResolver.execSuBinary()
+            val execBinary = com.tencent.weishi.core.root.SuResolver.execSuBinary()
             if (execBinary != "su") {
                 setCustomSuPathNative(execBinary)
             }
@@ -47,14 +57,14 @@ object NativeFileScanner {
             // 有 -mm 时必须同步给 C++，否则 C++ 层 su 命令在应用私有 namespace 执行，
             // /data/data 等目录看不到全部条目
             try {
-                val argv = com.tencent.weishi.root.RootShell.suRootArgv()
+                val argv = com.tencent.weishi.core.root.RootShell.suRootArgv()
                 val useMM = argv.any { it == "-mm" || it == "--mount-master" }
                 setMountMasterNative(useMM)
                 AppLog.i(TAG, "mount-master synced: $useMM (argv=${argv.joinToString(" ")})")
             } catch (e: Exception) {
                 AppLog.w(TAG, "Failed to sync mount-master flag", e)
             }
-            AppLog.i(TAG, "su synced to native: exec=$execBinary display=${com.tencent.weishi.root.SuResolver.displaySuPath()}")
+            AppLog.i(TAG, "su synced to native: exec=$execBinary display=${com.tencent.weishi.core.root.SuResolver.displaySuPath()}")
         } catch (e: Exception) {
             AppLog.e(TAG, "Failed to initialize su", e)
         }
@@ -63,7 +73,7 @@ object NativeFileScanner {
     /**
      * 检查原生库是否可用
      */
-    fun isAvailable(): Boolean = isLibraryLoaded
+    override fun isAvailable(): Boolean = isLibraryLoaded
     
     /**
      * 扫描目录（原生实现）
@@ -153,7 +163,7 @@ object NativeFileScanner {
      * 设置自定义 su 路径
      * @param suPath su 可执行文件的完整路径，null 表示自动探测
      */
-    fun setCustomSuPath(suPath: String?) {
+    override fun setCustomSuPath(suPath: String?) {
         if (!isLibraryLoaded) return
         
         try {

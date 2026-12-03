@@ -1,7 +1,7 @@
-package com.tencent.weishi.root
+package com.tencent.weishi.core.root
 
 import androidx.core.content.pm.PackageInfoCompat
-import com.tencent.weishi.file.NativeFileScanner
+import com.tencent.weishi.core.root.spi.SuPathBridge
 import com.tencent.weishi.core.prefs.AppSettings
 import com.tencent.weishi.core.common.AppExecutors
 import com.tencent.weishi.core.common.AppLog
@@ -258,9 +258,9 @@ object SuResolver {
                 detectInFlight = false
                 cachedDisplayPath = null
                 cachedExecBinary = "su"
-                if (NativeFileScanner.isAvailable()) {
-                    NativeFileScanner.setCustomSuPath(null)
-                }
+                // 原来的 NativeFileScanner.isAvailable() 前置判断搬进了 SuPathBridge：
+                // sink 未注册 / native 库未加载时同样什么都不做。
+                SuPathBridge.publish(null)
             }
             RootShell.invalidateCache()
             // 真探测放在锁外：旧实现在锁内跑完整的 detectAndCache，设置页点一下
@@ -378,11 +378,7 @@ object SuResolver {
         RootShell.invalidateCache()
     }
 
-    private fun syncToNative(execBinary: String) {
-        if (NativeFileScanner.isAvailable()) {
-            NativeFileScanner.setCustomSuPath(execBinary)
-        }
-    }
+    private fun syncToNative(execBinary: String) = SuPathBridge.publish(execBinary)
 
     /**
      * 自定义路径时快速推断执行体，不做多次 ProcessBuilder（防卡死）。

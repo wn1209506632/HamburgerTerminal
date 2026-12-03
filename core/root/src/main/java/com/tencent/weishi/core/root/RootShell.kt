@@ -1,4 +1,4 @@
-package com.tencent.weishi.root
+package com.tencent.weishi.core.root
 
 import android.util.Base64
 import com.tencent.weishi.core.common.AppLog

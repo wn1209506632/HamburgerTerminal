@@ -29,7 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tencent.weishi.R
 import com.tencent.weishi.embedded.EmbeddedTermuxEnv
-import com.tencent.weishi.root.RootShell
+import com.tencent.weishi.core.root.RootShell
 import com.tencent.weishi.terminal.TerminalPreferences
 import com.tencent.weishi.termux.TermuxRun
 import java.io.File

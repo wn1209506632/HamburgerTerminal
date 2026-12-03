@@ -322,9 +322,9 @@ class MainActivity : ComponentActivity() {
                         AppLog.d("MainActivity", "✓ File URI accessible: $path")
                         return path
                     }
-                    if (com.tencent.weishi.root.RootShell.isAvailable()) {
-                        val quoted = com.tencent.weishi.root.RootShell.shellSingleQuote(path)
-                        val result = com.tencent.weishi.root.RootShell.execSu("[ -e $quoted ] && echo 1", 5000L)
+                    if (com.tencent.weishi.core.root.RootShell.isAvailable()) {
+                        val quoted = com.tencent.weishi.core.root.RootShell.shellSingleQuote(path)
+                        val result = com.tencent.weishi.core.root.RootShell.execSu("[ -e $quoted ] && echo 1", 5000L)
                         if (result.stdout.trim() == "1") {
                             AppLog.d("MainActivity", "✓ File URI verified with root: $path")
                             return path
@@ -467,13 +467,13 @@ class MainActivity : ComponentActivity() {
      * 使用 Root 权限验证路径是否存在
      */
     private fun verifyPathWithRoot(path: String): Boolean {
-        if (!com.tencent.weishi.root.RootShell.isAvailable()) {
+        if (!com.tencent.weishi.core.root.RootShell.isAvailable()) {
             return false
         }
         
         try {
-            val quoted = com.tencent.weishi.root.RootShell.shellSingleQuote(path)
-            val result = com.tencent.weishi.root.RootShell.execSu("[ -e $quoted ] && echo 1", 5000L)
+            val quoted = com.tencent.weishi.core.root.RootShell.shellSingleQuote(path)
+            val result = com.tencent.weishi.core.root.RootShell.execSu("[ -e $quoted ] && echo 1", 5000L)
             val exists = result.stdout.trim() == "1"
             if (exists) {
                 AppLog.d("MainActivity", "✓ Path verified with root: $path")
@@ -490,7 +490,7 @@ class MainActivity : ComponentActivity() {
      * 在常见目录中搜索指定文件名
      */
     private fun searchFileWithRoot(fileName: String): String? {
-        if (!com.tencent.weishi.root.RootShell.isAvailable()) {
+        if (!com.tencent.weishi.core.root.RootShell.isAvailable()) {
             return null
         }
         
@@ -517,14 +517,14 @@ class MainActivity : ComponentActivity() {
                 "/sdcard"
             )
             
-            val quotedName = com.tencent.weishi.root.RootShell.shellSingleQuote(fileName)
+            val quotedName = com.tencent.weishi.core.root.RootShell.shellSingleQuote(fileName)
             
             for (dir in searchDirs) {
-                val quotedDir = com.tencent.weishi.root.RootShell.shellSingleQuote(dir)
+                val quotedDir = com.tencent.weishi.core.root.RootShell.shellSingleQuote(dir)
                 // 微信目录搜索深度更大
                 val maxDepth = if (dir.contains("tencent") || dir.contains("MicroMsg")) 5 else 3
                 val cmd = "find $quotedDir -maxdepth $maxDepth -name $quotedName -type f 2>/dev/null | head -1"
-                val result = com.tencent.weishi.root.RootShell.execSu(cmd, 10000L)
+                val result = com.tencent.weishi.core.root.RootShell.execSu(cmd, 10000L)
                 
                 val foundPath = result.stdout.trim()
                 if (foundPath.isNotEmpty() && !foundPath.startsWith("find:")) {
