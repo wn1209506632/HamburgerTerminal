@@ -40,9 +40,9 @@ import androidx.compose.ui.unit.dp
 import com.tencent.weishi.R
 import com.tencent.weishi.prefs.AppSettings
 import com.tencent.weishi.root.RootShell
-import com.tencent.weishi.ui.theme.MtFolderAccent
-import com.tencent.weishi.ui.theme.MtLightFolderAccent
-import com.tencent.weishi.ui.theme.MtTextSecondary
+import com.tencent.weishi.designsystem.MtFolderAccent
+import com.tencent.weishi.designsystem.MtLightFolderAccent
+import com.tencent.weishi.designsystem.MtTextSecondary
 import java.io.File
 
 @OptIn(ExperimentalFoundationApi::class)

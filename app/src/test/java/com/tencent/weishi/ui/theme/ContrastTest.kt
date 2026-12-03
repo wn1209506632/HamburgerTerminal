@@ -1,6 +1,23 @@
 package com.tencent.weishi.ui.theme
 
 import androidx.compose.ui.graphics.Color
+import com.tencent.weishi.designsystem.MtDarkFileTypeColors
+import com.tencent.weishi.designsystem.MtDivider
+import com.tencent.weishi.designsystem.MtFolderAccent
+import com.tencent.weishi.designsystem.MtLightBackground
+import com.tencent.weishi.designsystem.MtLightDivider
+import com.tencent.weishi.designsystem.MtLightFileTypeColors
+import com.tencent.weishi.designsystem.MtLightFolderAccent
+import com.tencent.weishi.designsystem.MtLightOnSurface
+import com.tencent.weishi.designsystem.MtLightOutline
+import com.tencent.weishi.designsystem.MtLightSecondary
+import com.tencent.weishi.designsystem.MtLightTextTertiary
+import com.tencent.weishi.designsystem.MtOutline
+import com.tencent.weishi.designsystem.MtPaneBackground
+import com.tencent.weishi.designsystem.MtSurfaceContainer
+import com.tencent.weishi.designsystem.MtTextPrimary
+import com.tencent.weishi.designsystem.MtTextSecondary
+import com.tencent.weishi.designsystem.MtTextTertiary
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue

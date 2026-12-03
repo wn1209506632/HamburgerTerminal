@@ -1,4 +1,4 @@
-package com.tencent.weishi.ui.theme
+package com.tencent.weishi.designsystem
 
 import androidx.compose.material3.Typography
 import androidx.compose.ui.text.TextStyle

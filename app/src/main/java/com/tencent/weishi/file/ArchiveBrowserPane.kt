@@ -43,11 +43,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tencent.weishi.R
-import com.tencent.weishi.ui.theme.MtFolderAccent
-import com.tencent.weishi.ui.theme.MtLightOnSurface
-import com.tencent.weishi.ui.theme.MtLightSecondary
-import com.tencent.weishi.ui.theme.MtTextPrimary
-import com.tencent.weishi.ui.theme.MtTextSecondary
+import com.tencent.weishi.designsystem.MtFolderAccent
+import com.tencent.weishi.designsystem.MtLightOnSurface
+import com.tencent.weishi.designsystem.MtLightSecondary
+import com.tencent.weishi.designsystem.MtTextPrimary
+import com.tencent.weishi.designsystem.MtTextSecondary
 import kotlinx.coroutines.launch
 import java.io.File
 

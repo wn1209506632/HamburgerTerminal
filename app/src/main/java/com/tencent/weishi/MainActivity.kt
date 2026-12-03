@@ -35,7 +35,7 @@ import com.tencent.weishi.file.EditableTextFiles
 import com.tencent.weishi.prefs.AppSettings
 import com.tencent.weishi.terminal.TerminalPreferences
 import com.tencent.weishi.terminal.TerminalScreen
-import com.tencent.weishi.ui.theme.MiniDualFileTheme
+import com.tencent.weishi.designsystem.MiniDualFileTheme
 import com.tencent.weishi.util.AppLog
 
 /**

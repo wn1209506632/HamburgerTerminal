@@ -49,21 +49,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tencent.weishi.R
 import com.tencent.weishi.prefs.AppSettings
-import com.tencent.weishi.ui.theme.MtFolderAccent
-import com.tencent.weishi.ui.theme.MtLightBackground
-import com.tencent.weishi.ui.theme.MtLightFolderAccent
-import com.tencent.weishi.ui.theme.MtLightOnSurface
-import com.tencent.weishi.ui.theme.MtLightSecondary
-import com.tencent.weishi.ui.theme.MtLightSurface
-import com.tencent.weishi.ui.theme.MtLightTopBar
-import com.tencent.weishi.ui.theme.MtLightDivider
-import com.tencent.weishi.ui.theme.MtPaneBackground
-import com.tencent.weishi.ui.theme.MtPaneSurface
-import com.tencent.weishi.ui.theme.MtSelectedOverlay
-import com.tencent.weishi.ui.theme.MtSurfaceVariant
-import com.tencent.weishi.ui.theme.MtTextPrimary
-import com.tencent.weishi.ui.theme.MtTextSecondary
-import com.tencent.weishi.ui.theme.MtTopBar
+import com.tencent.weishi.designsystem.MtFolderAccent
+import com.tencent.weishi.designsystem.MtLightBackground
+import com.tencent.weishi.designsystem.MtLightFolderAccent
+import com.tencent.weishi.designsystem.MtLightOnSurface
+import com.tencent.weishi.designsystem.MtLightSecondary
+import com.tencent.weishi.designsystem.MtLightSurface
+import com.tencent.weishi.designsystem.MtLightTopBar
+import com.tencent.weishi.designsystem.MtLightDivider
+import com.tencent.weishi.designsystem.MtPaneBackground
+import com.tencent.weishi.designsystem.MtPaneSurface
+import com.tencent.weishi.designsystem.MtSelectedOverlay
+import com.tencent.weishi.designsystem.MtSurfaceVariant
+import com.tencent.weishi.designsystem.MtTextPrimary
+import com.tencent.weishi.designsystem.MtTextSecondary
+import com.tencent.weishi.designsystem.MtTopBar
 import androidx.core.graphics.drawable.toBitmap
 
 // ── 侧栏颜色适配层 ──────────────────────────────────────────────

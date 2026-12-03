@@ -38,8 +38,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tencent.weishi.R
 import com.tencent.weishi.prefs.AppSettings
-import com.tencent.weishi.ui.theme.MtFolderAccent
-import com.tencent.weishi.ui.theme.MtLightSecondary
+import com.tencent.weishi.designsystem.MtFolderAccent
+import com.tencent.weishi.designsystem.MtLightSecondary
 import java.io.File
 
 @OptIn(ExperimentalFoundationApi::class)

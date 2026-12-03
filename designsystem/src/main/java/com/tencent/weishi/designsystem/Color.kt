@@ -1,4 +1,4 @@
-package com.tencent.weishi.ui.theme
+package com.tencent.weishi.designsystem
 
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color

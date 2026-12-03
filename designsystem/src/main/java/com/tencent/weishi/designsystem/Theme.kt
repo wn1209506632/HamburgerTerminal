@@ -1,4 +1,4 @@
-package com.tencent.weishi.ui.theme
+package com.tencent.weishi.designsystem
 
 import android.os.Build
 import androidx.compose.material3.MaterialTheme

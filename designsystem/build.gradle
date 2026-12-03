@@ -1,0 +1,38 @@
+plugins {
+    alias(libs.plugins.android.library)
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
+}
+
+// :designsystem —— 设计系统（色板 / 字阶 / Material3 主题装配）。
+// 纯 UI 令牌层：不引用任何 res 资源、不依赖 :app，只暴露 Compose 类型。
+// 故 Compose 依赖一律用 api：Color/Typography/Theme 都出现在对外签名里，
+// 消费方（:app）应当拿到同一套类型，不需要自己再对齐版本。
+android {
+    namespace = 'com.tencent.weishi.designsystem'
+    compileSdk = 36
+
+    defaultConfig {
+        minSdk = 26
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+    kotlinOptions {
+        jvmTarget = '11'
+    }
+    buildFeatures {
+        // library 模块必须与 kotlin-compose 插件同时开启，缺一个就报 Compose Compiler 错误
+        compose = true
+    }
+}
+
+dependencies {
+    api platform(libs.androidx.compose.bom)
+    api libs.androidx.compose.ui
+    api libs.androidx.compose.ui.graphics
+    api libs.androidx.compose.material3
+
+    testImplementation libs.junit
+}
