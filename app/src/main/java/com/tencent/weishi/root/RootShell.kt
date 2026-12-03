@@ -10,6 +10,8 @@ import java.io.InputStream
 import java.io.InputStreamReader
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * 通过 `su -c` 与 Magisk/root 环境交互；失败时返回空结果，由上层回退普通 java.io.File。
@@ -22,12 +24,45 @@ object RootShell {
     private const val TAG = "RootShell"
     private const val READER_JOIN_MS = 2_000L
     private const val DEFAULT_LIST_TIMEOUT_MS = 60_000L
-    private const val SU_PROBE_TIMEOUT_MS = 1_500L
+
+    /**
+     * 单次 su 前缀探针的上限。
+     * 旧值是 1500ms，配合 6 个候选 + 全程持锁，最坏 9s；这里压到 1s。
+     */
+    private const val SU_PROBE_TIMEOUT_MS = 1_000L
+
+    /** 前缀探测总预算：候选再多也只花这么久（要求 ≤2s，别把冷启动拖成多秒）。 */
+    private const val SU_PROBE_TOTAL_BUDGET_MS = 2_000L
+
+    /** 剩余预算低于这个值就不再试下一个候选，直接走通用 `su` 兜底。 */
+    private const val SU_PROBE_MIN_STEP_MS = 800L
+
+    /** 旁观线程等别人探测结果的上限；超过就先用通用 `su` 前缀返回，不陪着阻塞。 */
+    private const val SU_PROBE_WAIT_MS = 2_500L
+
+    /**
+     * [isAvailable] 同步探测超时。
+     * 旧值是 1500ms，首次启动时 Magisk 授权弹窗都点不完就被判成「没有 root」。
+     * 这个值不能太大：部分调用点在主线程。
+     */
+    private const val AVAILABILITY_PROBE_TIMEOUT_MS = 2_000L
+
+    /**
+     * 负结果（不可用）在内存里的存活时间。
+     * 一次超时（授权弹窗没点、su 守护进程重启）不等于「这台机器没有 root」，
+     * 旧实现把 false 永久缓存，用户只能杀进程。
+     */
+    private const val NEGATIVE_AVAIL_TTL_MS = 10_000L
 
     /** Root 解压二进制在设备上的部署路径。 */
     const val ROOT_UNZIP_PATH = "/data/local/tmp/ht_unzip"
 
+    @Volatile
     private var cachedAvailable: Boolean? = null
+
+    /** [cachedAvailable] 的写入时间，用于负结果的短 TTL。 */
+    @Volatile
+    private var cachedAvailableAt: Long = 0L
 
     /** Root 类型缓存：magisk / kernelsu / apatch / unknown。 */
     @Volatile
@@ -45,7 +80,15 @@ object RootShell {
     @Volatile
     private var cachedSuInteractiveArgv: Array<String>? = null
 
-    private val suArgvLock = Any()
+    /**
+     * 前缀探测的并发控制：只做标志位，不做进程 IO。
+     * 旧实现是 `synchronized(suArgvLock)` 把「6 个候选 × 1.5s」整段包在锁里，
+     * 调用方又都跑在共享的 4 线程 IO 池上（双栏列目录 + 预加载），冷启动时
+     * 最坏 9s 四个线程全堵在这一把锁上，表现就是「界面空白、点了没反应」。
+     */
+    private val suArgvLock = ReentrantLock()
+    private val suArgvProbed = suArgvLock.newCondition()
+    private var suArgvProbeInFlight = false
 
     private fun resolveSu(): String {
         SuResolver.ensureInitialized()
@@ -58,44 +101,77 @@ object RootShell {
      */
     fun suRootArgv(): Array<String> {
         cachedSuRootArgv?.let { return it.copyOf() }
-        synchronized(suArgvLock) {
-            cachedSuRootArgv?.let { return it.copyOf() }
-            val path = resolveSu()
-            val computed = computeSuRootArgvNoCache(path)
-            cachedSuRootArgv = computed
-            return computed.copyOf()
-        }
+        // resolveSu() 会做 su 路径解析（含子进程），必须在拿锁之前完成，
+        // 否则探测信号锁会被进程 IO 占住。
+        val path = resolveSu()
+        cachedSuRootArgv?.let { return it.copyOf() }
+        return ensureSuArgvProbed(path)
     }
 
     /**
      * 供 [ProcessBuilder] 启动的交互式 root shell（无 `-c`）。
      * 与 [suRootArgv] 不同：此处**优先** `-mm` / `--mount-master`，避免脚本在应用私有挂载里
      * 「看得见列目录、rm 却找不到文件」。
+     * 实现上两个入口共用同一次探测（候选顺序本来就一致），避免重复起子进程。
      */
     fun suInteractiveArgv(): Array<String> {
         cachedSuInteractiveArgv?.let { return it.copyOf() }
-        synchronized(suArgvLock) {
-            cachedSuInteractiveArgv?.let { return it.copyOf() }
-            val path = resolveSu()
-            val computed = computeSuArgvPreferMountMaster(path)
-            cachedSuInteractiveArgv = computed
-            AppLog.i(TAG, "su interactive argv: ${computed.joinToString(" ")}")
-            return computed.copyOf()
-        }
+        val path = resolveSu()
+        cachedSuInteractiveArgv?.let { return it.copyOf() }
+        return ensureSuArgvProbed(path)
     }
 
     /** 兼容旧调用：仅返回 su 可执行文件路径（[suRootArgv] 的首个元素）。 */
     fun suExecutablePath(): String = suRootArgv()[0]
 
     /**
-     * `su -c` 与交互式 shell 均优先 mount-master（-mm），否则 root 仍在应用私有挂载里，
-     * 脚本/列目录无法访问真实 `/`、`/system` 等（KSU/Magisk 常见）。
+     * 单飞（single-flight）：只有抢到探测权的线程做进程 IO，总预算 ≤ [SU_PROBE_TOTAL_BUDGET_MS]；
+     * 其余线程最多等 [SU_PROBE_WAIT_MS]，等不到就先用通用 `su` 前缀返回
+     * （和探测整体失败时的兜底完全一致），绝不陪着把 IO 池耗干。
      */
-    private fun computeSuRootArgvNoCache(path: String): Array<String> =
-        computeSuArgvProbeOrder(path, suArgvCandidatesPreferMountMaster(path))
+    private fun ensureSuArgvProbed(path: String): Array<String> {
+        var owner = false
+        suArgvLock.withLock {
+            cachedSuRootArgv?.let { return it.copyOf() }
+            if (!suArgvProbeInFlight) {
+                suArgvProbeInFlight = true
+                owner = true
+            }
+        }
 
-    private fun computeSuArgvPreferMountMaster(path: String): Array<String> =
-        computeSuArgvProbeOrder(path, suArgvCandidatesPreferMountMaster(path))
+        if (owner) {
+            var computed = arrayOf(path)
+            try {
+                computed = computeSuArgvProbeOrder(path, suArgvCandidatesPreferMountMaster(path))
+            } finally {
+                suArgvLock.withLock {
+                    cachedSuRootArgv = computed.copyOf()
+                    cachedSuInteractiveArgv = computed.copyOf()
+                    suArgvProbeInFlight = false
+                    suArgvProbed.signalAll()
+                }
+                AppLog.i(TAG, "su argv probed: ${computed.joinToString(" ")}")
+            }
+            return computed.copyOf()
+        }
+
+        var left = SU_PROBE_WAIT_MS
+        suArgvLock.withLock {
+            try {
+                while (cachedSuRootArgv == null && left > 0L) {
+                    val start = System.nanoTime()
+                    suArgvProbed.await(left, TimeUnit.MILLISECONDS)
+                    val spent = (System.nanoTime() - start) / 1_000_000L
+                    left -= if (spent > 0L) spent else 1L
+                }
+                cachedSuRootArgv?.let { return it.copyOf() }
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
+        AppLog.w(TAG, "su argv probe still running, using generic prefix: $path")
+        return arrayOf(path)
+    }
 
     private fun suArgvCandidatesPreferMountMaster(path: String): List<List<String>> {
         val candidates = mutableListOf<List<String>>()
@@ -113,13 +189,24 @@ object RootShell {
         return candidates
     }
 
+    /**
+     * 在总预算内逐个试候选前缀。
+     * 旧实现每个候选 1.5s、最多 6 个，也就是说一次冷启动最多 9s 才返回；
+     * 现在共享 [SU_PROBE_TOTAL_BUDGET_MS] 预算，预算耗尽立刻用通用 `su` 兜底返回，
+     * 让调用方（双栏列目录）先跑起来 —— 前缀不完美顶多让某条命令失败回退普通 File API，
+     * 比整块 UI 卡住好得多。
+     */
     private fun computeSuArgvProbeOrder(path: String, order: List<List<String>>): Array<String> {
+        val deadline = System.nanoTime() + SU_PROBE_TOTAL_BUDGET_MS * 1_000_000L
         for (prefix in order) {
+            val left = (deadline - System.nanoTime()) / 1_000_000L
+            if (left < SU_PROBE_MIN_STEP_MS) break
+            val step = if (left < SU_PROBE_TIMEOUT_MS) left else SU_PROBE_TIMEOUT_MS
             val full = ArrayList<String>(prefix.size + 2)
             full.addAll(prefix)
             full.add("-c")
             full.add("id")
-            val r = execArgvProcess(full, timeoutMs = SU_PROBE_TIMEOUT_MS)
+            val r = execArgvProcess(full, timeoutMs = step)
             if (r.exitCode == 0 && r.stdout.contains("uid=0")) {
                 return prefix.toTypedArray()
             }
@@ -130,26 +217,39 @@ object RootShell {
     fun shellSingleQuote(path: String): String = ShellEscape.shellSingleQuote(path)
 
     fun isAvailable(): Boolean {
-        cachedAvailable?.let { return it }
-        // SP 缓存快速路径：非 root 设备直接返回 false，不产生任何子进程
-        val cached = SuResolver.isRootedCached()
-        if (cached != null) {
-            cachedAvailable = cached
-            return cached
+        val memCached = cachedAvailable
+        if (memCached != null) {
+            // 正结果常驻；负结果只保留 NEGATIVE_AVAIL_TTL_MS。
+            // 旧实现连 false 都永久驻留：首次启动时 Magisk 授权弹窗还没点、
+            // 探测超时判成 false，之后整个进程生命周期再也不会尝试 su，
+            // 并且这个 false 还会被写进 SP 长期缓存，重启 App 也翻不了身。
+            if (memCached) return true
+            if (System.currentTimeMillis() - cachedAvailableAt < NEGATIVE_AVAIL_TTL_MS) return false
+        }
+        // SP 缓存快速路径：非 root 设备直接返回 false，不产生任何子进程。
+        // 负结果由 SuResolver 侧按 10 分钟短 TTL 判定（过期返回 null → 这里会重探），
+        // 并且每次 App 启动都会用长超时显式重探一次，所以它不会变成「永久没 root」。
+        val spCached = SuResolver.isRootedCached()
+        if (spCached != null) {
+            cachedAvailable = spCached
+            cachedAvailableAt = System.currentTimeMillis()
+            return spCached
         }
         SuResolver.ensureInitialized()
         val ok = try {
-            val r = execSuRaw("id", timeoutMs = 1_500)
+            val r = execSuRaw("id", timeoutMs = AVAILABILITY_PROBE_TIMEOUT_MS)
             r.exitCode == 0 && r.stdout.contains("uid=0")
         } catch (_: Exception) {
             false
         }
         cachedAvailable = ok
+        cachedAvailableAt = System.currentTimeMillis()
         return ok
     }
 
     fun invalidateCache() {
         cachedAvailable = null
+        cachedAvailableAt = 0L
         cachedSuRootArgv = null
         cachedSuInteractiveArgv = null
     }
@@ -381,8 +481,8 @@ object RootShell {
             pb.environment()["PATH"] = SuResolver.rootPathEnv()
             proc = pb.start()
             val process = proc
-            val outBuf = StringBuilder()
-            val errBuf = StringBuilder()
+            val outBuf = OutBuf()
+            val errBuf = OutBuf()
             // stdin 写入线程
             tIn = Thread({
                 try {
@@ -395,7 +495,7 @@ object RootShell {
                         var line: String?
                         while (br.readLine().also { line = it } != null) {
                             if (Thread.currentThread().isInterrupted) break
-                            outBuf.append(line).append('\n')
+                            line?.let { outBuf.appendLine(it) }
                         }
                     }
                 } catch (_: Exception) {}
@@ -406,7 +506,7 @@ object RootShell {
                         var line: String?
                         while (br.readLine().also { line = it } != null) {
                             if (Thread.currentThread().isInterrupted) break
-                            errBuf.append(line).append('\n')
+                            line?.let { errBuf.appendLine(it) }
                         }
                     }
                 } catch (_: Exception) {}
@@ -417,7 +517,13 @@ object RootShell {
             val finished = process.waitFor(safeTimeout, TimeUnit.MILLISECONDS)
             if (!finished) {
                 AppLog.w(TAG, "execPipeSu timeout (${safeTimeout}ms)")
+                // 超时语义：reader 线程可能还没退出，缓冲随时会被追加写。
+                // 先销毁进程，再把缓冲标记为「已丢弃」（之后的 append 全部无效），
+                // 最后用 READER_JOIN_MS 做二次超时等 reader 退出 —— 绝不让调用方
+                // 读到一个仍在被写的数据，也绝不返回半截输出。
                 process.destroyForcibly()
+                outBuf.discard()
+                errBuf.discard()
                 tIn?.interrupt(); tOut?.interrupt(); tErr?.interrupt()
                 tOut?.join(READER_JOIN_MS); tErr?.join(READER_JOIN_MS)
                 ExecResult("", "timeout", -1)
@@ -425,7 +531,7 @@ object RootShell {
                 tIn?.join(READER_JOIN_MS)
                 tOut?.join(READER_JOIN_MS)
                 tErr?.join(READER_JOIN_MS)
-                ExecResult(outBuf.toString(), errBuf.toString(), process.exitValue())
+                ExecResult(outBuf.text(), errBuf.text(), process.exitValue())
             }
         } catch (e: Exception) {
             AppLog.e(TAG, "execPipeSu failed", e)
@@ -734,6 +840,35 @@ object RootShell {
         return execArgvProcess(argv, timeoutMs)
     }
 
+    /**
+     * 线程安全的输出缓冲。
+     *
+     * 旧实现是 reader 线程往裸 StringBuilder 里 append、主线程 `join(2s)` 之后直接
+     * toString()：join 是带超时的，reader 完全可能还活着没退出，于是两边并发读写
+     * 同一个 StringBuilder —— 读到半截行、字符串错位，极端情况下 StringBuilder
+     * 扩容与读取交错还会抛 StringIndexOutOfBounds（表现为列表里出现乱码文件名）。
+     * 现在写侧统一进锁；超时路径直接 discard()，此后所有 append 被丢弃，
+     * 读侧拿到空串 + 明确的 "timeout" 错误，而不是半截数据。
+     */
+    private class OutBuf {
+        private val sb = StringBuilder()
+        private var discarded = false
+
+        @Synchronized
+        fun appendLine(line: String) {
+            if (!discarded) sb.append(line).append('\n')
+        }
+
+        @Synchronized
+        fun discard() {
+            discarded = true
+            sb.setLength(0)
+        }
+
+        @Synchronized
+        fun text(): String = if (discarded) "" else sb.toString()
+    }
+
     /** 直接执行已拼好的 argv（用于解析 su 前缀时避免递归 [suRootArgv]）。 */
     private fun execArgvProcess(argv: List<String>, timeoutMs: Long): ExecResult {
         var proc: Process? = null
@@ -746,8 +881,8 @@ object RootShell {
             pb.environment()["PATH"] = SuResolver.rootPathEnv()
             proc = pb.start()
             val process = proc
-            val outBuf = StringBuilder()
-            val errBuf = StringBuilder()
+            val outBuf = OutBuf()
+            val errBuf = OutBuf()
             tOut = Thread(
                 {
                     try {
@@ -755,7 +890,7 @@ object RootShell {
                             var line: String?
                             while (br.readLine().also { line = it } != null) {
                                 if (Thread.currentThread().isInterrupted) break
-                                outBuf.append(line).append('\n')
+                                line?.let { outBuf.appendLine(it) }
                             }
                         }
                     } catch (_: Exception) {
@@ -770,7 +905,7 @@ object RootShell {
                             var line: String?
                             while (br.readLine().also { line = it } != null) {
                                 if (Thread.currentThread().isInterrupted) break
-                                errBuf.append(line).append('\n')
+                                line?.let { errBuf.appendLine(it) }
                             }
                         }
                     } catch (_: Exception) {
@@ -783,7 +918,11 @@ object RootShell {
             val finished = process.waitFor(safeTimeout, TimeUnit.MILLISECONDS)
             if (!finished) {
                 AppLog.w(TAG, "su command timeout (${safeTimeout}ms): ${argv.joinToString(" ")}")
+                // 顺序很关键：先销毁进程 → 再丢弃缓冲（挡住后续 append）→ 最后才 join。
+                // 旧实现在 join 之后仍然读 StringBuilder，reader 没退出时就是数据竞争。
                 process.destroyForcibly()
+                outBuf.discard()
+                errBuf.discard()
                 tOut.interrupt()
                 tErr.interrupt()
                 tOut.join(READER_JOIN_MS)
@@ -792,7 +931,8 @@ object RootShell {
             } else {
                 tOut.join(READER_JOIN_MS)
                 tErr.join(READER_JOIN_MS)
-                ExecResult(outBuf.toString(), errBuf.toString(), process.exitValue())
+                // 进程已退出 → reader 很快会 EOF；即便 join 超时，text() 也是一致的快照
+                ExecResult(outBuf.text(), errBuf.text(), process.exitValue())
             }
         } catch (e: Exception) {
             AppLog.e(TAG, "execArgvProcess failed", e)
