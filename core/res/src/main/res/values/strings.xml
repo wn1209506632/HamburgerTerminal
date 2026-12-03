@@ -57,6 +57,10 @@
     <string name="menu_more">更多</string>
     <string name="menu_refresh">刷新</string>
     <string name="menu_search">搜索过滤</string>
+    <!-- P3-B2a：内联过滤条 -->
+    <string name="filter_hint">过滤文件名（* ? .后缀 ! 排除）</string>
+    <string name="filter_empty">没有匹配的文件</string>
+    <string name="filter_close">关闭过滤</string>
     <string name="menu_select_all">全选</string>
     <string name="menu_filter">过滤扩展名</string>
     <string name="menu_sort">排序方式</string>

@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.style.TextOverflow
 import com.tencent.weishi.core.res.R
 import com.tencent.weishi.core.root.RootShell
+import com.tencent.weishi.designsystem.Space
 import com.tencent.weishi.designsystem.appColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -119,6 +120,8 @@ internal fun FilePane(
     currentDir: File,
     items: List<ListedItem>,
     listLoading: Boolean = false,
+    /** 过滤后无命中时的空态提示；null 表示不显示（未过滤） */
+    emptyHint: String? = null,
     listState: LazyListState,
     paneDivider: Color,
     onActivate: () -> Unit,
@@ -775,6 +778,17 @@ internal fun FilePane(
                     HorizontalDivider(color = rowDivider, thickness = 0.5.dp)
                     } // close Box wrapper
                 }
+            }
+            // P3-B2a 空态：过滤后 0 命中时不能只剩一行「..」当白屏，给一句明确提示
+            if (items.isEmpty() && emptyHint != null) {
+                Text(
+                    text = emptyHint,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = c.textTertiary,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(Space.x4)
+                )
             }
             }
         }

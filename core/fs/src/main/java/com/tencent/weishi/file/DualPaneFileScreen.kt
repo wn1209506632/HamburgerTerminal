@@ -6,6 +6,10 @@ import android.content.Context
 import android.os.Environment
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -65,6 +69,7 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,7 +88,12 @@ import com.tencent.weishi.core.res.R
 import com.tencent.weishi.core.prefs.AppSettings
 import com.tencent.weishi.core.root.RootShell
 import com.tencent.weishi.core.prefs.TerminalPrefs
+import com.tencent.weishi.designsystem.Duration
+import com.tencent.weishi.designsystem.Easing
 import com.tencent.weishi.designsystem.appColors
+import com.tencent.weishi.file.search.FileQuery
+import com.tencent.weishi.file.search.filter as filterItems
+import com.tencent.weishi.file.ui.FilterBar
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
@@ -129,7 +139,6 @@ fun DualPaneFileScreen(
     var dialogCreateName by remember { mutableStateOf<Pair<Int, CreateKind>?>(null) }
     var dialogRename by remember { mutableStateOf<File?>(null) }
     var dialogProps by remember { mutableStateOf<File?>(null) }
-    var dialogSearch by remember { mutableStateOf(false) }
     var dialogSort by remember { mutableStateOf(false) }
     var dialogBookmarks by remember { mutableStateOf(false) }
     var dialogSettings by remember { mutableStateOf(false) }
@@ -147,8 +156,6 @@ fun DualPaneFileScreen(
             else -> handleOpenFile(context, f)
         }
     }
-
-    var searchField by remember { mutableStateOf(settings.nameFilter) }
 
     var tick by remember { mutableStateOf(0) }
     var propsRefreshTick by remember { mutableStateOf(0) }
@@ -298,8 +305,7 @@ fun DualPaneFileScreen(
         vm.refreshTrigger,
         settings.showHidden,
         settings.sortMode,
-        settings.sortAscending,
-        settings.nameFilter
+        settings.sortAscending
     ) {
         cleanCache()
         leftLoading = true
@@ -316,8 +322,7 @@ fun DualPaneFileScreen(
         vm.refreshTrigger,
         settings.showHidden,
         settings.sortMode,
-        settings.sortAscending,
-        settings.nameFilter
+        settings.sortAscending
     ) {
         cleanCache()
         rightLoading = true
@@ -330,6 +335,26 @@ fun DualPaneFileScreen(
     val activeList = if (vm.activePane == 0) leftFiles else rightFiles
     val folderCount = activeList.count { it.isDirectory }
     val fileCount = activeList.count { !it.isDirectory }
+
+    // ── P3-B2a 内联过滤 ──
+    // 单一 query，只裁剪**当前活动栏**：切栏时过滤条跟着切到新活动栏（同一串继续生效），
+    // 非活动栏保持全量。查询串是 VM 的内存态，冷启动必为空 → 不会出现「打开就少文件」。
+    val filterQuery by vm.filterQuery.collectAsState()
+    val activeQuery = remember(vm.filterOpen, filterQuery) {
+        if (vm.filterOpen) FileQuery.parse(filterQuery) else null
+    }
+    val leftShown = remember(leftFiles, activeQuery, vm.activePane) {
+        if (activeQuery != null && vm.activePane == 0) filterItems(leftFiles, activeQuery) else leftFiles
+    }
+    val rightShown = remember(rightFiles, activeQuery, vm.activePane) {
+        if (activeQuery != null && vm.activePane == 1) filterItems(rightFiles, activeQuery) else rightFiles
+    }
+    val activeShownCount = (if (vm.activePane == 0) leftShown else rightShown).size
+    val filterEmptyHint = if (activeQuery != null && !activeQuery.matchesAll && activeShownCount == 0) {
+        stringResource(R.string.filter_empty)
+    } else {
+        null
+    }
     var storageStr by remember { mutableStateOf("") }
     LaunchedEffect(tick) {
         storageStr = withContext(Dispatchers.IO) { StorageStats.formatUsedTotal() }
@@ -504,9 +529,10 @@ fun DualPaneFileScreen(
                                     overflowOpen = false
                                     onOpenTerminal(vm.currentDir(vm.activePane).absolutePath, null, true, false)
                                 })
-                                DropdownMenuItem(text = { Text("搜索") }, onClick = {
+                                DropdownMenuItem(text = { Text(stringResource(R.string.menu_search)) }, onClick = {
                                     overflowOpen = false
-                                    dialogSearch = true
+                                    // P3-B2a：不再弹搜索对话框，直接唤出内联过滤条
+                                    vm.openFilter()
                                 })
                                 DropdownMenuItem(text = { Text(stringResource(R.string.menu_refresh)) }, onClick = {
                                     overflowOpen = false
@@ -547,6 +573,20 @@ fun DualPaneFileScreen(
                         fontSize = 11.sp,
                         modifier = Modifier.padding(start = 48.dp, end = 48.dp, bottom = 6.dp)
                     )
+                    // 内联过滤条：展开时贴顶栏下沿，不改动路径栏/统计行的既有对齐
+                    AnimatedVisibility(
+                        visible = vm.filterOpen,
+                        enter = fadeIn(tween(Duration.fast, easing = Easing.standard)),
+                        exit = fadeOut(tween(Duration.fast, easing = Easing.standard))
+                    ) {
+                        FilterBar(
+                            query = filterQuery,
+                            matchedCount = activeShownCount,
+                            totalCount = activeList.size,
+                            onQueryChange = { vm.setFilterQuery(it) },
+                            onDismiss = { vm.dismissFilter() }
+                        )
+                    }
                 }
             },
             bottomBar = {
@@ -580,8 +620,9 @@ fun DualPaneFileScreen(
                         paneIndex = 0,
                         vm = vm,
                         currentDir = vm.leftDir,
-                        items = leftFiles,
+                        items = leftShown,
                         listLoading = leftLoading,
+                        emptyHint = if (vm.activePane == 0) filterEmptyHint else null,
                         listState = leftListState,
                         paneDivider = paneDivider,
                         onActivate = { vm.selectPane(0) },
@@ -604,8 +645,9 @@ fun DualPaneFileScreen(
                         paneIndex = 1,
                         vm = vm,
                         currentDir = vm.rightDir,
-                        items = rightFiles,
+                        items = rightShown,
                         listLoading = rightLoading,
+                        emptyHint = if (vm.activePane == 1) filterEmptyHint else null,
                         listState = rightListState,
                         paneDivider = paneDivider,
                         onActivate = { vm.selectPane(1) },
@@ -630,8 +672,9 @@ fun DualPaneFileScreen(
                         paneIndex = activePane,
                         vm = vm,
                         currentDir = if (activePane == 0) vm.leftDir else vm.rightDir,
-                        items = if (activePane == 0) leftFiles else rightFiles,
+                        items = if (activePane == 0) leftShown else rightShown,
                         listLoading = if (activePane == 0) leftLoading else rightLoading,
+                        emptyHint = filterEmptyHint,
                         listState = if (activePane == 0) leftListState else rightListState,
                         paneDivider = paneDivider,
                         onActivate = { vm.selectPane(activePane) },
@@ -726,10 +769,6 @@ fun DualPaneFileScreen(
         setRename = { dialogRename = it },
         dialogProps = dialogProps,
         setProps = { dialogProps = it },
-        dialogSearch = dialogSearch,
-        setSearch = { dialogSearch = it },
-        searchField = searchField,
-        setSearchField = { searchField = it },
         dialogSort = dialogSort,
         setSort = { dialogSort = it },
         dialogBookmarks = dialogBookmarks,

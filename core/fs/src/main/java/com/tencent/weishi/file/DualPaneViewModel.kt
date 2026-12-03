@@ -8,6 +8,9 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import com.tencent.weishi.core.common.AppLog
 import com.tencent.weishi.core.prefs.AppSettings
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 import java.util.ArrayDeque
 
@@ -28,6 +31,38 @@ class DualPaneViewModel : ViewModel() {
     // 刷新触发器 - 用于强制刷新文件列表
     var refreshTrigger by mutableIntStateOf(0)
         private set
+
+    /**
+     * 内联过滤条（P3-B2a）：纯内存态，**不写 SharedPreferences**。
+     *
+     * 为什么放 VM：过滤串要在栏切换、配置变更（旋转）后仍然有效，
+     * 但又绝对不能落盘——冷启动必须是「未过滤」的完整列表（MT 的行为）。
+     * 持久化统一不走这里，见 B1 的 nameFilter 去持久化。
+     */
+    private val _filterQuery = MutableStateFlow("")
+
+    /** 当前过滤串；空串 = 不过滤 */
+    val filterQuery: StateFlow<String> = _filterQuery.asStateFlow()
+
+    /** 过滤条是否展开（同样只在内存里） */
+    var filterOpen by mutableStateOf(false)
+        private set
+
+    /** 输入变化：只改内存值，调用方负责按 [FileQuery] 重新裁剪列表 */
+    fun setFilterQuery(q: String) {
+        _filterQuery.value = q
+    }
+
+    /** 菜单入口：唤出过滤条（不清空已有输入） */
+    fun openFilter() {
+        filterOpen = true
+    }
+
+    /** 关闭过滤条：清空查询，列表立即恢复全量 */
+    fun dismissFilter() {
+        _filterQuery.value = ""
+        filterOpen = false
+    }
 
     /** 外部调用：强制刷新当前文件列表（不改变目录） */
     fun requestRefresh() {

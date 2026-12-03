@@ -57,10 +57,6 @@ internal fun MtDialogs(
     setRename: (File?) -> Unit,
     dialogProps: File?,
     setProps: (File?) -> Unit,
-    dialogSearch: Boolean,
-    setSearch: (Boolean) -> Unit,
-    searchField: String,
-    setSearchField: (String) -> Unit,
     dialogSort: Boolean,
     setSort: (Boolean) -> Unit,
     dialogBookmarks: Boolean,
@@ -130,36 +126,6 @@ internal fun MtDialogs(
             },
             dismissButton = {
                 TextButton(onClick = { setCreate(null) }) { Text(stringResource(R.string.cancel)) }
-            }
-        )
-    }
-
-    if (dialogSearch) {
-        AlertDialog(
-            onDismissRequest = { setSearch(false) },
-            title = { Text(stringResource(R.string.menu_search)) },
-            text = {
-                OutlinedTextField(
-                    value = searchField,
-                    onValueChange = { setSearchField(it) },
-                    label = { Text(stringResource(R.string.dialog_search_hint)) },
-                    singleLine = true
-                )
-            },
-            confirmButton = {
-                Button(onClick = {
-                    settings.nameFilter = searchField.trim()
-                    setSearch(false)
-                    refresh()
-                }) { Text(stringResource(R.string.ok)) }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    settings.nameFilter = ""
-                    setSearchField("")
-                    setSearch(false)
-                    refresh()
-                }) { Text(stringResource(R.string.cancel)) }
             }
         )
     }
