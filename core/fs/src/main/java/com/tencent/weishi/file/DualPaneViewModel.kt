@@ -6,9 +6,12 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
+import com.tencent.weishi.core.common.AppLog
 import com.tencent.weishi.core.prefs.AppSettings
 import java.io.File
 import java.util.ArrayDeque
+
+private const val TAG = "DualPaneViewModel"
 
 /**
  * 双栏路径、浏览器式前进/后退栈、选中项与跨栏传输。
@@ -81,9 +84,19 @@ class DualPaneViewModel : ViewModel() {
     }
     
     /**
-     * 强制跳转到目录（不检查权限，用于外部 Intent）
+     * 强制跳转到目录。
+     *
+     * [allowedRoots] 非空时作为外部 Intent 的白名单：目标必须落在其中之一，
+     * 且不得落在 [ExternalPathGuard] 的禁区（/data、/system、/data/adb ...）。
+     * 越界直接拒绝并返回 false，界面保持原目录——绝不把 root 目录树暴露给外部调用方。
+     *
+     * 传 null 表示应用内部跳转（用户自己点路径栏/书签），不受白名单限制。
      */
-    fun forceJumpTo(pane: Int, dir: File) {
+    fun forceJumpTo(pane: Int, dir: File, allowedRoots: List<File>? = null): Boolean {
+        if (allowedRoots != null && !ExternalPathGuard.isAllowed(dir.absolutePath, allowedRoots)) {
+            AppLog.w(TAG, "forceJumpTo rejected outside allowed roots: ${dir.absolutePath}")
+            return false
+        }
         when (pane) {
             0 -> {
                 leftDir = dir
@@ -103,6 +116,7 @@ class DualPaneViewModel : ViewModel() {
             }
         }
         refreshTrigger++
+        return true
     }
 
     fun goBack(pane: Int) {

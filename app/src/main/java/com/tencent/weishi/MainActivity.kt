@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -32,11 +33,18 @@ import com.tencent.weishi.file.DualPaneFileScreen
 import com.tencent.weishi.file.FileLister
 import com.tencent.weishi.file.DualPaneViewModel
 import com.tencent.weishi.file.EditableTextFiles
+import com.tencent.weishi.file.ExternalPathGuard
 import com.tencent.weishi.core.prefs.AppSettings
 import com.tencent.weishi.core.prefs.TerminalPrefs
 import com.tencent.weishi.core.terminal.TerminalScreen
 import com.tencent.weishi.designsystem.MiniDualFileTheme
 import com.tencent.weishi.core.common.AppLog
+import java.io.File
+
+private const val TAG = "MainActivity"
+private const val IPC_PERMISSION = "com.tencent.weishi.permission.IPC"
+private const val ACTION_LOCATE_FILE = "com.tencent.weishi.action.LOCATE_FILE"
+private const val ACTION_OPEN_DIRECTORY = "com.tencent.weishi.action.OPEN_DIRECTORY"
 
 /**
  * 单 Activity：文件双栏 + 终端路由（cwd / 可选脚本路径）。
@@ -127,10 +135,15 @@ class MainActivity : ComponentActivity() {
                             path?.let { p ->
                                 val file = java.io.File(p)
                                 val parentDir = if (file.isDirectory) file else file.parentFile
-                                
+
                                 if (parentDir != null) {
                                     try {
-                                        vm.forceJumpTo(vm.activePane, parentDir)
+                                        // 外部 Intent 来源：强制走白名单，越界保持默认目录
+                                        vm.forceJumpTo(
+                                            vm.activePane,
+                                            parentDir,
+                                            allowedRoots = externalAllowedRoots()
+                                        )
                                     } catch (e: Exception) {
                                         // 静默失败
                                     }
@@ -242,48 +255,99 @@ class MainActivity : ComponentActivity() {
 
     
     /**
-     * 处理外部Intent
+     * 处理外部Intent。
+     *
+     * 三条硬约束（审计 H-1）：
+     * 1. 只接受 content://，file:// 一律拒绝（含 SEND 的 EXTRA_STREAM）；
+     * 2. 自定义 action（LOCATE_FILE / OPEN_DIRECTORY）要求调用方持有
+     *    [IPC_PERMISSION]（signature 级），无调用方包名 / 第三方应用一律拒绝；
+     * 3. 解析出的路径必须落在 [externalAllowedRoots] 内，否则不跳转、停在默认目录。
+     *
+     * 桌面图标（ACTION_MAIN）与用户在本应用内的跳转不走这里，不受影响。
      */
     private fun handleExternalIntent(intent: Intent?) {
-        var initialPath: String? = null
-        var shouldLocateFile = false
-        
-        when (intent?.action) {
-            Intent.ACTION_VIEW, Intent.ACTION_EDIT -> {
-                intent.data?.let { uri ->
-                    initialPath = getPathFromUri(uri)
-                    shouldLocateFile = true
-                }
-            }
-            Intent.ACTION_SEND -> {
-                val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    intent.getParcelableExtra(Intent.EXTRA_STREAM, android.net.Uri::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    intent.getParcelableExtra<android.net.Uri>(Intent.EXTRA_STREAM)
-                }
-                uri?.let {
-                    initialPath = getPathFromUri(it)
-                    shouldLocateFile = true
-                }
-            }
-            "com.tencent.weishi.action.LOCATE_FILE" -> {
-                intent.data?.let { uri ->
-                    initialPath = getPathFromUri(uri)
-                    shouldLocateFile = true
-                }
-            }
-            "com.tencent.weishi.action.OPEN_DIRECTORY" -> {
-                intent.data?.let { uri ->
-                    initialPath = getPathFromUri(uri)
-                    shouldLocateFile = false
-                }
-            }
+        val action = intent?.action ?: return
+        if (action == Intent.ACTION_MAIN) return
+
+        val customAction = action == ACTION_OPEN_DIRECTORY || action == ACTION_LOCATE_FILE
+        if (customAction && !isTrustedIpcCaller(action)) {
+            AppLog.w(TAG, "Rejected $action from untrusted caller: ${launchedFromPackageCompat()}")
+            return
         }
-        
-        if (initialPath != null) {
-            externalPathState.value = Pair(initialPath, shouldLocateFile)
+
+        val shouldLocateFile = action != ACTION_OPEN_DIRECTORY
+        val uri: Uri = when (action) {
+            Intent.ACTION_VIEW, Intent.ACTION_EDIT, ACTION_LOCATE_FILE, ACTION_OPEN_DIRECTORY -> intent.data
+            Intent.ACTION_SEND -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, android.net.Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra<android.net.Uri>(Intent.EXTRA_STREAM)
+            }
+            else -> null
+        } ?: return
+
+        // file:// 直接拒绝：跨应用 file URI 自 Android 7 起就不该被接受
+        if (uri.scheme != "content") {
+            AppLog.w(TAG, "Rejected external intent with scheme=${uri.scheme}")
+            return
         }
+
+        val path = getPathFromUri(uri) ?: return
+        val roots = externalAllowedRoots()
+        if (!ExternalPathGuard.isAllowed(path, roots)) {
+            AppLog.w(TAG, "Rejected external path outside allowed roots: $path")
+            return
+        }
+
+        externalPathState.value = Pair(path, shouldLocateFile)
+    }
+
+    /** 启动方包名；取不到（shell/adb、系统内部）返回 null */
+    private fun launchedFromPackageCompat(): String? = try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) launchedFromPackage else null
+    } catch (t: Throwable) {
+        null
+    }
+
+    /**
+     * 调用方是否可信：本应用自身、系统（android），或持有 signature 级 IPC 权限的应用。
+     * 无包名（shell/adb 或无记录）一律不可信——自定义 action 不是给命令行用的。
+     */
+    private fun isTrustedIpcCaller(action: String): Boolean {
+        val pkg = launchedFromPackageCompat()
+        if (pkg.isNullOrBlank()) {
+            AppLog.w(TAG, "$action: caller package unknown, denied")
+            return false
+        }
+        if (pkg == packageName) return true
+        if (pkg == "android") return true
+        val granted = try {
+            packageManager.checkPermission(IPC_PERMISSION, pkg) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        } catch (t: Throwable) {
+            false
+        }
+        if (!granted) AppLog.w(TAG, "$action: caller $pkg lacks $IPC_PERMISSION")
+        return granted
+    }
+
+    /** 外部 Intent 允许进入的存储根：主存储 + 各外置存储卡（不含应用私有目录与系统分区） */
+    private fun externalAllowedRoots(): List<File> {
+        val roots = LinkedHashSet<File>()
+        @Suppress("DEPRECATION")
+        Environment.getExternalStorageDirectory()?.let { roots.add(it) }
+        try {
+            getExternalFilesDirs(null).forEach { dir ->
+                val abs = dir?.absolutePath ?: return@forEach
+                // .../Android/data/<pkg>/files → 取该存储的根
+                val idx = abs.indexOf("/Android/")
+                roots.add(if (idx > 0) File(abs.substring(0, idx)) else dir)
+            }
+        } catch (t: Throwable) {
+            AppLog.w(TAG, "externalFilesDirs unavailable", t)
+        }
+        return roots.toList()
     }
     
     override fun onNewIntent(intent: Intent?) {
@@ -308,107 +372,69 @@ class MainActivity : ComponentActivity() {
     }
     
     /**
-     * 从Uri获取文件路径（支持 Root 权限访问）
+     * 从 content:// Uri 解析真实路径。
+     *
+     * 只处理 content://，file:// 与其它 scheme 直接返回 null（含 root 探测在内的
+     * 旧逻辑已删除——那正是外部 Intent 借 root 枚举 /data 的入口）。
+     * 任何候选路径都必须通过 [ExternalPathGuard] 白名单才可能返回。
      */
     private fun getPathFromUri(uri: android.net.Uri): String? {
-        AppLog.d("MainActivity", "Processing URI: $uri (scheme: ${uri.scheme})")
-        
-        return when (uri.scheme) {
-            "file" -> {
-                val path = uri.path
-                if (path != null) {
-                    val file = java.io.File(path)
-                    if (file.exists() && file.canRead()) {
-                        AppLog.d("MainActivity", "✓ File URI accessible: $path")
-                        return path
+        AppLog.d(TAG, "Processing URI (scheme: ${uri.scheme})")
+        if (uri.scheme != "content") {
+            AppLog.w(TAG, "Rejected URI scheme: ${uri.scheme}")
+            return null
+        }
+
+        val roots = externalAllowedRoots()
+        // 白名单兜底：provider 的 _data 列同样可能指向 /data/adb
+        fun accept(candidate: String?): String? {
+            if (candidate.isNullOrBlank()) return null
+            if (!ExternalPathGuard.isAllowed(candidate, roots)) {
+                AppLog.w(TAG, "Path outside allowed roots, dropped")
+                return null
+            }
+            return candidate
+        }
+
+        return try {
+            // 方法1: 尝试从 MediaStore 获取真实路径
+            val cursor = contentResolver.query(uri, null, null, null, null)
+            cursor?.use {
+                if (it.moveToFirst()) {
+                    val dataIndex = it.getColumnIndex(android.provider.MediaStore.MediaColumns.DATA)
+                    if (dataIndex != -1) {
+                        accept(it.getString(dataIndex))?.let { found -> return found }
                     }
-                    if (com.tencent.weishi.core.root.RootShell.isAvailable()) {
-                        val quoted = com.tencent.weishi.core.root.RootShell.shellSingleQuote(path)
-                        val result = com.tencent.weishi.core.root.RootShell.execSu("[ -e $quoted ] && echo 1", 5000L)
-                        if (result.stdout.trim() == "1") {
-                            AppLog.d("MainActivity", "✓ File URI verified with root: $path")
-                            return path
+
+                    val nameIndex = it.getColumnIndex(android.provider.MediaStore.MediaColumns.DISPLAY_NAME)
+                    if (nameIndex != -1) {
+                        val fileName = it.getString(nameIndex)
+                        if (!fileName.isNullOrBlank()) {
+                            accept(searchFileWithRoot(fileName))?.let { found -> return found }
                         }
                     }
                 }
-                path
             }
-            "content" -> {
-                try {
-                    // 方法1: 尝试从 MediaStore 获取真实路径
-                    val cursor = contentResolver.query(uri, null, null, null, null)
-                    cursor?.use {
-                        if (it.moveToFirst()) {
-                            // 尝试 _data 列
-                            val dataIndex = it.getColumnIndex(android.provider.MediaStore.MediaColumns.DATA)
-                            if (dataIndex != -1) {
-                                val path = it.getString(dataIndex)
-                                if (!path.isNullOrEmpty()) {
-                                    AppLog.d("MainActivity", "Found path from _data column: $path")
-                                    val file = java.io.File(path)
-                                    if (file.exists() || verifyPathWithRoot(path)) {
-                                        return path
-                                    }
-                                }
-                            }
-                            
-                            // 尝试 _display_name 列（获取文件名）
-                            val nameIndex = it.getColumnIndex(android.provider.MediaStore.MediaColumns.DISPLAY_NAME)
-                            if (nameIndex != -1) {
-                                val fileName = it.getString(nameIndex)
-                                if (!fileName.isNullOrEmpty()) {
-                                    AppLog.d("MainActivity", "Found display name: $fileName")
-                                    // 使用文件名搜索
-                                    val searchResult = searchFileWithRoot(fileName)
-                                    if (searchResult != null) {
-                                        return searchResult
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    
-                    // 方法2: 从 URI 路径提取
-                    val path = uri.path
-                    AppLog.d("MainActivity", "URI path: $path")
-                    if (path != null) {
-                        val cleanPath = cleanUriPath(path)
-                        AppLog.d("MainActivity", "Cleaned path: $cleanPath")
-                        val file = java.io.File(cleanPath)
-                        if (file.exists() || verifyPathWithRoot(cleanPath)) {
-                            return cleanPath
-                        }
-                        
-                        // 方法3: 使用文件名搜索
-                        val fileName = java.io.File(cleanPath).name
-                        AppLog.d("MainActivity", "Searching for file: $fileName")
-                        val searchResult = searchFileWithRoot(fileName)
-                        if (searchResult != null) {
-                            return searchResult
-                        }
-                        return cleanPath
-                    }
-                    
-                    // 方法4: 尝试从 URI 的最后一段获取文件名
-                    val lastSegment = uri.lastPathSegment
-                    if (lastSegment != null && lastSegment.contains(".")) {
-                        AppLog.d("MainActivity", "Trying last segment as filename: $lastSegment")
-                        val searchResult = searchFileWithRoot(lastSegment)
-                        if (searchResult != null) {
-                            return searchResult
-                        }
-                    }
-                    
-                    null
-                } catch (e: Exception) {
-                    AppLog.e("MainActivity", "Error processing content URI", e)
-                    uri.path
+
+            // 方法2: 从 URI 路径提取
+            uri.path?.let { rawPath ->
+                val cleanPath = cleanUriPath(rawPath)
+                accept(cleanPath)?.let { found -> return found }
+                if (!java.io.File(cleanPath).exists()) {
+                    // 方法3: 用文件名在存储根下搜索
+                    accept(searchFileWithRoot(java.io.File(cleanPath).name))?.let { found -> return found }
                 }
             }
-            else -> {
-                AppLog.w("MainActivity", "Unknown URI scheme: ${uri.scheme}")
-                uri.path
+
+            // 方法4: 尝试从 URI 的最后一段获取文件名
+            uri.lastPathSegment?.takeIf { it.contains(".") }?.let { segment ->
+                accept(searchFileWithRoot(segment))?.let { found -> return found }
             }
+
+            null
+        } catch (e: Exception) {
+            AppLog.e(TAG, "Error processing content URI", e)
+            null
         }
     }
     
@@ -461,28 +487,6 @@ class MainActivity : ComponentActivity() {
         }
         
         return path
-    }
-    
-    /**
-     * 使用 Root 权限验证路径是否存在
-     */
-    private fun verifyPathWithRoot(path: String): Boolean {
-        if (!com.tencent.weishi.core.root.RootShell.isAvailable()) {
-            return false
-        }
-        
-        try {
-            val quoted = com.tencent.weishi.core.root.RootShell.shellSingleQuote(path)
-            val result = com.tencent.weishi.core.root.RootShell.execSu("[ -e $quoted ] && echo 1", 5000L)
-            val exists = result.stdout.trim() == "1"
-            if (exists) {
-                AppLog.d("MainActivity", "✓ Path verified with root: $path")
-            }
-            return exists
-        } catch (e: Exception) {
-            AppLog.e("MainActivity", "Error verifying path with root", e)
-            return false
-        }
     }
     
     /**

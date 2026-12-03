@@ -32,6 +32,17 @@
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
 
+    <!--
+      自定义 action（LOCATE_FILE / OPEN_DIRECTORY）的调用方凭据：signature 级，
+      只有同签名应用才能拿到；运行时在 MainActivity.handleExternalIntent 里校验。
+      不给 <activity> 加 android:permission——那会连带拦住桌面图标（LAUNCHER 也需要该权限）。
+    -->
+    <permission
+        android:name="com.tencent.weishi.permission.IPC"
+        android:protectionLevel="signature" />
+
+    <uses-permission android:name="com.tencent.weishi.permission.IPC" />
+
     <application
         android:name=".WeishiApp"
         android:enableOnBackInvokedCallback="true"
@@ -62,12 +73,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
             
-            <!-- 支持打开文件 -->
+            <!-- 支持打开文件：只声明 content://（file:// 跨应用自 Android 7 起本就禁用，
+                 声明它只会让任意应用把本应用当 root 目录浏览器用） -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="file" />
                 <data android:scheme="content" />
                 <data android:mimeType="*/*" />
             </intent-filter>
@@ -76,7 +87,6 @@
             <intent-filter>
                 <action android:name="android.intent.action.EDIT" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:scheme="file" />
                 <data android:scheme="content" />
                 <data android:mimeType="text/*" />
             </intent-filter>
@@ -88,19 +98,19 @@
                 <data android:mimeType="*/*" />
             </intent-filter>
             
-            <!-- 自定义Intent：定位到文件 -->
+            <!-- 自定义Intent：定位到文件（调用方须持有 com.tencent.weishi.permission.IPC，
+                 由 handleExternalIntent 运行时校验；intent-filter 无法挂 android:permission） -->
             <intent-filter>
                 <action android:name="com.tencent.weishi.action.LOCATE_FILE" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:scheme="file" />
                 <data android:scheme="content" />
             </intent-filter>
             
-            <!-- 自定义Intent：打开目录 -->
+            <!-- 自定义Intent：打开目录（同上，仅 content://） -->
             <intent-filter>
                 <action android:name="com.tencent.weishi.action.OPEN_DIRECTORY" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:scheme="file" />
+                <data android:scheme="content" />
             </intent-filter>
         </activity>
 
