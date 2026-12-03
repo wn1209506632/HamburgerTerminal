@@ -1,10 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <!-- 启动主题：深色背景消除白屏，无ActionBar -->
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!--
+      启动主题（浅色 / 系统浅色模式）。
+      状态栏、导航栏颜色不再写死：由 MainActivity 的 enableEdgeToEdge() + Theme.kt 的
+      colorScheme 统一管理，XML 里只负责"第一帧之前"的窗口背景，避免白屏/黑屏闪一下。
+    -->
     <style name="Theme.MiniDualFile" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@drawable/splash_bg</item>
-        <item name="android:statusBarColor">@color/top_bar_dark</item>
-        <item name="android:navigationBarColor">@color/top_bar_dark</item>
-        <item name="android:windowLightStatusBar">false</item>
+        <!-- 禁止系统给窗口画不透明底色，交给 Compose 的 Surface 上色 -->
+        <item name="android:windowDrawsSystemBarBackgrounds">false</item>
+        <!-- 全屏内容延伸到刘海区，与 enableEdgeToEdge 配套 -->
+        <!-- API 27+（minSdk 26 上系统会忽略该未知属性）；tools:targetApi 让 lint 按 27 判定 -->
+        <item name="android:windowLayoutInDisplayCutoutMode" tools:targetApi="27">shortEdges</item>
     </style>
 </resources>

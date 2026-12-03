@@ -1,13 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="purple_200">#FFBB86FC</color>
-    <color name="purple_500">#FF6200EE</color>
-    <color name="purple_700">#FF3700B3</color>
-    <color name="teal_200">#FF03DAC5</color>
-    <color name="teal_700">#FF018786</color>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
-    <color name="splash_bg">#FF1E1E2E</color>
+
+    <!-- 启动窗口背景（浅色）：与 Theme.kt 的 MtLightBackground #EFF1F5 一致 -->
+    <color name="splash_bg">#FFEFF1F5</color>
+
+    <!-- 窗口 chrome 兜底色：正常由 enableEdgeToEdge() 接管，这里只给 API 26-28 的老系统留底 -->
     <color name="top_bar_dark">#FF181825</color>
+
+    <!-- 品牌强调色（XML 侧偶尔需要，Kotlin 侧请用 MtFolderAccent） -->
     <color name="accent_teal">#FF89B4FA</color>
 </resources>

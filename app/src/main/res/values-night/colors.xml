@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      夜间（系统深色模式）：只覆盖颜色，主题结构沿用 values/themes.xml。
+      启动背景切到 #1E1E2E，避免深色模式下先闪一帧浅灰。
+    -->
+    <color name="splash_bg">#FF1E1E2E</color>
+    <color name="top_bar_dark">#FF181825</color>
+    <color name="accent_teal">#FF89B4FA</color>
+</resources>

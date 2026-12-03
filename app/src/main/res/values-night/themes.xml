@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!--
+      夜间启动主题：与 values/themes.xml 同名覆盖。
+      splash_bg 走 values-night/colors.xml 的 #1E1E2E；状态栏/导航栏仍由
+      enableEdgeToEdge() + Theme.kt 管理，这里不写死颜色。
+    -->
+    <style name="Theme.MiniDualFile" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@drawable/splash_bg</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">false</item>
+        <!-- API 27+（minSdk 26 上系统会忽略该未知属性）；tools:targetApi 让 lint 按 27 判定 -->
+        <item name="android:windowLayoutInDisplayCutoutMode" tools:targetApi="27">shortEdges</item>
+    </style>
+</resources>
