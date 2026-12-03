@@ -1,19 +1,28 @@
 package com.tencent.weishi.ui.theme
 
 import androidx.compose.ui.graphics.Color
+import com.tencent.weishi.designsystem.MtBookmarkSubtitle
+import com.tencent.weishi.designsystem.MtBookmarkTitle
 import com.tencent.weishi.designsystem.MtDarkFileTypeColors
 import com.tencent.weishi.designsystem.MtDivider
 import com.tencent.weishi.designsystem.MtFolderAccent
+import com.tencent.weishi.designsystem.MtInactivePaneTint
 import com.tencent.weishi.designsystem.MtLightBackground
+import com.tencent.weishi.designsystem.MtLightBookmarkSubtitle
+import com.tencent.weishi.designsystem.MtLightBookmarkTitle
 import com.tencent.weishi.designsystem.MtLightDivider
 import com.tencent.weishi.designsystem.MtLightFileTypeColors
 import com.tencent.weishi.designsystem.MtLightFolderAccent
+import com.tencent.weishi.designsystem.MtLightInactivePaneTint
 import com.tencent.weishi.designsystem.MtLightOnSurface
 import com.tencent.weishi.designsystem.MtLightOutline
 import com.tencent.weishi.designsystem.MtLightSecondary
+import com.tencent.weishi.designsystem.MtLightSurfaceVariant
+import com.tencent.weishi.designsystem.MtLightSelectedOverlay
 import com.tencent.weishi.designsystem.MtLightTextTertiary
 import com.tencent.weishi.designsystem.MtOutline
 import com.tencent.weishi.designsystem.MtPaneBackground
+import com.tencent.weishi.designsystem.MtSelectedOverlay
 import com.tencent.weishi.designsystem.MtSurfaceContainer
 import com.tencent.weishi.designsystem.MtTextPrimary
 import com.tencent.weishi.designsystem.MtTextSecondary
@@ -43,9 +52,13 @@ import kotlin.math.pow
  *
  * 取值来源分两种，注释里标清楚：
  * - 令牌：直接 import Color.kt 的 Mt* 常量（改令牌本值会立刻反映）；
- * - 部署值：FileTypeIcon.kt / MtFilePane.kt / BottomRecentBookmarksSheet.kt 里硬编码的
- *   Color(0x…) 字面量。这些还没接线到令牌，只能按字面量锁定 —— 它们正是 §3.2「令牌被绕过」
- *   的实测证据。
+ * - 部署值：FileTypeIcon.kt / MtFilePane.kt / BottomRecentBookmarksSheet.kt 里**仍未接线**的
+ *   Color(0x…) 字面量。这些只能按字面量锁定 —— 它们正是 §3.2「令牌被绕过」的实测证据。
+ *
+ * P2-a 之后的状态：
+ * - FileTypeIcon.kt 已接线到 LocalFileTypeColors → 文件类型图标改按**令牌值**断言；
+ * - 书签面板仍未接线 → 部署值继续按硬编码断言（DEBT），同时把新令牌单独断言（PASS），
+ *   这样「令牌好不好」与「界面用没用上」是两件事，不会互相掩盖。
  *
  * 纯 JVM：只做颜色通道算术，不碰 Android 框架、不落盘（除生成报告）。
  */
@@ -64,7 +77,7 @@ class ContrastTest {
         const val SNAPSHOT_TOLERANCE = 0.05
 
         /** 债务清单容量：删条目也必须改这个数，防止「删掉不达标的条目让它变绿」 */
-        const val PAIR_COUNT = 30
+        const val PAIR_COUNT = 36
     }
 
     private enum class Verdict { PASS, DEBT }
@@ -109,7 +122,17 @@ class ContrastTest {
 
     private fun hex(v: Long): Color = Color(v)
 
-    // ─────────────────────────── 被测色对（30 组，与审计 §3.3 一一对应） ───────────────────────────
+    // ─────────────────── 被测色对（36 组 = 审计 §3.3 的 30 组 + P2-a 新增 6 组） ───────────────────
+    //
+    // P2-a 变更说明（每条都写清"这是部署值还是令牌值"）：
+    //  · divider / outline ×4：令牌值已改，界面直接读令牌 → 部署值随之改变，DEBT 升 PASS；
+    //  · selected ×2：旧的"accent 18%/15% 透明叠加"从未达标（1.44 / 1.25），
+    //    现改为实色容器（#2C3E5C / #D6E2F9）。容器对画布仍只有 1.52 / 1.15 —— 它不再承担
+    //    3:1 边界职责，改由「正文可读 4.5:1」+「accent 指示条 3:1」两条断言承担（见下 4 条）；
+    //  · 文件类型图标 ×10：FileTypeIcon 已接线到 LocalFileTypeColors，
+    //    浅色主题下的部署值就是 MtLightFileTypeColors.*（不再是深色一套），全部 ≥ 4.26:1；
+    //  · 书签面板：令牌已新增（MtBookmarkTitle / MtBookmarkSubtitle），调用点仍写死旧值 →
+    //    令牌断言 PASS、部署值断言继续 DEBT，P2-b 换掉硬编码时那条会红、逼着升级。
 
     private val pairs: List<Pair> = listOf(
         // —— 深色主题正文 ——
@@ -119,37 +142,46 @@ class ContrastTest {
         // —— 浅色主题正文 ——
         Pair("body_text_light", MtLightOnSurface, MtLightBackground, AA_TEXT, 12.12, Verdict.PASS, "Color.kt MtLightOnSurface/MtLightBackground"),
         Pair("secondary_text_light", MtLightSecondary, MtLightBackground, AA_TEXT, 5.73, Verdict.PASS, "Color.kt MtLightSecondary"),
-        // 11sp 三级文字用它 → 不达标（审计 §3.3 第 4 行）
+        // 11sp 三级文字用它 → 不达标（审计 §3.3 第 4 行）；P2-a 未改，留给 P2-b 调字号或提色
         Pair("tertiary_text_light", MtLightTextTertiary, MtLightBackground, AA_TEXT, 4.26, Verdict.DEBT, "Color.kt MtLightTextTertiary"),
         // —— 强调色 ——
         Pair("accent_dark", MtFolderAccent, MtPaneBackground, AA_TEXT, 7.79, Verdict.PASS, "Color.kt MtFolderAccent"),
         Pair("accent_light", MtLightFolderAccent, MtLightBackground, AA_TEXT, 6.01, Verdict.PASS, "Color.kt MtLightFolderAccent"),
-        // —— 结构线（1.4.11 要求 3:1，现状是发丝线） ——
-        Pair("divider_dark", MtDivider, MtPaneBackground, AA_UI, 1.30, Verdict.DEBT, "Color.kt MtDivider"),
-        Pair("divider_light", MtLightDivider, MtLightBackground, AA_UI, 1.17, Verdict.DEBT, "Color.kt MtLightDivider"),
-        Pair("outline_dark", MtOutline, MtPaneBackground, AA_UI, 2.46, Verdict.DEBT, "Color.kt MtOutline"),
-        Pair("outline_light", MtLightOutline, MtLightBackground, AA_UI, 1.61, Verdict.DEBT, "Color.kt MtLightOutline"),
-        // —— 选中 / 按压 / 非活动栏（状态指示，靠透明度永远不够） ——
-        Pair("selected_row_dark", overlay(MtPaneBackground, MtFolderAccent, 0.18f), MtPaneBackground, AA_UI, 1.44, Verdict.DEBT, "MtFilePane.kt:312 accent@18%"),
-        Pair("selected_row_light", overlay(MtLightBackground, MtLightFolderAccent, 0.15f), MtLightBackground, AA_UI, 1.25, Verdict.DEBT, "MtFilePane.kt:312 accent@15%"),
+        // —— 结构线（1.4.11 要求 3:1；P2-a 已修） ——
+        Pair("divider_dark", MtDivider, MtPaneBackground, AA_UI, 3.36, Verdict.PASS, "Color.kt MtDivider（P2-a #6C7086）"),
+        Pair("divider_light", MtLightDivider, MtLightBackground, AA_UI, 3.31, Verdict.PASS, "Color.kt MtLightDivider（P2-a #7E8494）"),
+        Pair("outline_dark", MtOutline, MtPaneBackground, AA_UI, 3.36, Verdict.PASS, "Color.kt MtOutline（P2-a #6C7086）"),
+        Pair("outline_light", MtLightOutline, MtLightBackground, AA_UI, 3.31, Verdict.PASS, "Color.kt MtLightOutline（P2-a #7E8494）"),
+        // —— 选中行：容器可读性 + 状态指示条（P2-a 改为实色方案） ——
+        Pair("selected_row_dark", MtTextPrimary, MtSelectedOverlay, AA_TEXT, 7.44, Verdict.PASS, "MtFilePane.kt:155 MtSelectedOverlay（P2-a 实色 #2C3E5C）"),
+        Pair("selected_row_light", MtLightOnSurface, MtLightSelectedOverlay, AA_TEXT, 10.51, Verdict.PASS, "MtFilePane.kt:155 MtLightSelectedOverlay（P2-a 实色 #D6E2F9）"),
+        Pair("selected_indicator_dark", MtFolderAccent, MtSelectedOverlay, AA_UI, 5.11, Verdict.PASS, "选中行 2dp accent 左条 vs 选中容器"),
+        Pair("selected_indicator_light", MtLightFolderAccent, MtLightSelectedOverlay, AA_UI, 5.21, Verdict.PASS, "选中行 2dp accent 左条 vs 选中容器"),
+        // —— 按压 / 非活动栏（P2-a 未改调用点，P2-b 用 MtInactivePaneTint 替换） ——
         Pair("pressed_row_dark", hex(0xFF353748), MtPaneBackground, AA_UI, 1.40, Verdict.DEBT, "MtFilePane.kt:311 硬编码按压层"),
         Pair("inactive_pane_dark", hex(0xFF1A1A1A), MtPaneBackground, AA_UI, 1.06, Verdict.DEBT, "MtFilePane.kt:203 硬编码 #1A1A1A"),
         Pair("inactive_pane_light", hex(0xFFD0D0D0), MtLightBackground, AA_UI, 1.36, Verdict.DEBT, "MtFilePane.kt:205 硬编码 #D0D0D0"),
-        // —— 书签面板（BottomSheet） ——
-        Pair("sheet_title_hardcoded", hex(0xFF1A1A1A), MtSurfaceContainer, AA_TEXT, 1.14, Verdict.DEBT, "BottomRecentBookmarksSheet.kt:114"),
-        Pair("sheet_subtitle", hex(0xFF5A5D72), MtSurfaceContainer, AA_TEXT, 2.36, Verdict.DEBT, "BottomRecentBookmarksSheet.kt:119"),
+        // —— 书签面板（BottomSheet）：部署值仍是硬编码 ——
+        Pair("sheet_title_hardcoded", hex(0xFF1A1A1A), MtSurfaceContainer, AA_TEXT, 1.14, Verdict.DEBT, "BottomRecentBookmarksSheet.kt:114 仍硬编码（P2-b 换 MtBookmarkTitle）"),
+        Pair("sheet_subtitle", hex(0xFF5A5D72), MtSurfaceContainer, AA_TEXT, 2.36, Verdict.DEBT, "BottomRecentBookmarksSheet.kt:119 仍硬编码（P2-b 换 MtBookmarkSubtitle）"),
         Pair("sheet_divider", overlay(MtSurfaceContainer, hex(0xFF000000), 0x11 / 255f), MtSurfaceContainer, AA_UI, 1.07, Verdict.DEBT, "BottomRecentBookmarksSheet.kt:159 0x11000000"),
-        // —— 文件类型图标（浅色主题下仍用深色一套：FileTypeIcon.kt 从未读 LocalFileTypeColors） ——
-        Pair("filetype_icon_apk_light", hex(0xFFA6E3A1), MtLightBackground, AA_UI, 1.31, Verdict.DEBT, "FileTypeIcon.kt:33"),
-        Pair("filetype_icon_audio_light", hex(0xFF94E2D5), MtLightBackground, AA_UI, 1.32, Verdict.DEBT, "FileTypeIcon.kt:42"),
-        Pair("filetype_icon_image_light", hex(0xFF89DCEB), MtLightBackground, AA_UI, 1.38, Verdict.DEBT, "FileTypeIcon.kt:38"),
-        Pair("filetype_icon_archive_light", hex(0xFFFAB387), MtLightBackground, AA_UI, 1.57, Verdict.DEBT, "FileTypeIcon.kt:36"),
-        Pair("filetype_icon_code_light", hex(0xFF74C7EC), MtLightBackground, AA_UI, 1.67, Verdict.DEBT, "FileTypeIcon.kt:50"),
-        Pair("filetype_icon_video_light", hex(0xFFCBA6F7), MtLightBackground, AA_UI, 1.80, Verdict.DEBT, "FileTypeIcon.kt:40"),
-        Pair("filetype_icon_shell_light", hex(0xFF89B4FA), MtLightBackground, AA_UI, 1.86, Verdict.DEBT, "FileTypeIcon.kt:48"),
-        Pair("filetype_icon_text_light", hex(0xFFA6ADC8), MtLightBackground, AA_UI, 1.97, Verdict.DEBT, "FileTypeIcon.kt:46"),
-        Pair("filetype_icon_pdf_light", hex(0xFFF38BA8), MtLightBackground, AA_UI, 2.05, Verdict.DEBT, "FileTypeIcon.kt:44"),
-        Pair("filetype_icon_unknown_light", hex(0xFF6C7086), MtLightBackground, AA_UI, 4.32, Verdict.PASS, "FileTypeIcon.kt:52"),
+        // —— 书签面板：P2-a 新增的令牌本身（调用点接线留 P2-b） ——
+        Pair("bookmark_title_token", MtBookmarkTitle, MtSurfaceContainer, AA_TEXT, 10.58, Verdict.PASS, "Color.kt MtBookmarkTitle（= MtTextPrimary）"),
+        Pair("bookmark_subtitle_token", MtBookmarkSubtitle, MtSurfaceContainer, AA_TEXT, 6.87, Verdict.PASS, "Color.kt MtBookmarkSubtitle（= MtTextSecondary）"),
+        // 浅色侧必须另有令牌：深色正文色铺浅色 sheet 只有 1.28:1，复用就等于把缺陷搬到另一边
+        Pair("bookmark_title_token_light", MtLightBookmarkTitle, MtLightSurfaceVariant, AA_TEXT, 11.27, Verdict.PASS, "Color.kt MtLightBookmarkTitle（= MtLightOnSurface）"),
+        Pair("bookmark_subtitle_token_light", MtLightBookmarkSubtitle, MtLightSurfaceVariant, AA_TEXT, 5.32, Verdict.PASS, "Color.kt MtLightBookmarkSubtitle（= MtLightSecondary）"),
+        // —— 文件类型图标（浅色主题）：P2-a 已接线，部署值 = MtLightFileTypeColors ——
+        Pair("filetype_icon_apk_light", MtLightFileTypeColors.apk, MtLightBackground, AA_UI, 4.53, Verdict.PASS, "FileTypeIcon.kt palette.apk → MtLightFileTypeColors.apk"),
+        Pair("filetype_icon_archive_light", MtLightFileTypeColors.archive, MtLightBackground, AA_UI, 5.11, Verdict.PASS, "FileTypeIcon.kt palette.archive"),
+        Pair("filetype_icon_image_light", MtLightFileTypeColors.image, MtLightBackground, AA_UI, 5.25, Verdict.PASS, "FileTypeIcon.kt palette.image"),
+        Pair("filetype_icon_video_light", MtLightFileTypeColors.video, MtLightBackground, AA_UI, 6.28, Verdict.PASS, "FileTypeIcon.kt palette.video"),
+        Pair("filetype_icon_audio_light", MtLightFileTypeColors.audio, MtLightBackground, AA_UI, 4.84, Verdict.PASS, "FileTypeIcon.kt palette.audio"),
+        Pair("filetype_icon_pdf_light", MtLightFileTypeColors.pdf, MtLightBackground, AA_UI, 4.97, Verdict.PASS, "FileTypeIcon.kt palette.pdf"),
+        Pair("filetype_icon_text_light", MtLightFileTypeColors.text, MtLightBackground, AA_UI, 5.73, Verdict.PASS, "FileTypeIcon.kt palette.text"),
+        Pair("filetype_icon_code_light", MtLightFileTypeColors.code, MtLightBackground, AA_UI, 6.01, Verdict.PASS, "FileTypeIcon.kt palette.code"),
+        Pair("filetype_icon_shell_light", MtLightFileTypeColors.shell, MtLightBackground, AA_UI, 6.01, Verdict.PASS, "FileTypeIcon.kt palette.shell"),
+        Pair("filetype_icon_unknown_light", MtLightFileTypeColors.unknown, MtLightBackground, AA_UI, 4.26, Verdict.PASS, "FileTypeIcon.kt palette.unknown"),
     )
 
     // ─────────────────────────── 断言 ───────────────────────────
@@ -229,9 +261,9 @@ class ContrastTest {
     }
 
     @Test
-    fun lightFileTypeTokensAreAaSafeEvenThoughTheIconsIgnoreThem() {
-        // 关键区分：Color.kt 的浅色文件类型色是合格的（≥3:1），
-        // 不达标的是 FileTypeIcon.kt 从未调用 LocalFileTypeColors —— 修的是接线，不是色值。
+    fun lightFileTypeTokensAreAaSafeAndNowWired() {
+        // P2-a：FileTypeIcon.painterFor 已改为读 LocalFileTypeColors，
+        // 所以这里的令牌值就是浅色主题下的实际渲染色（接线本身由 FileTypeIconWiringTest 验证）。
         val light = MtLightFileTypeColors
         val entries = listOf(
             "apk" to light.apk, "archive" to light.archive, "image" to light.image,
@@ -265,6 +297,22 @@ class ContrastTest {
             if (r + 1e-9 < AA_TEXT) "$name: ${fmt(r)}:1" else null
         }
         assertTrue("深色文件类型色必须 ≥ $AA_TEXT:1：\n" + bad.joinToString("\n"), bad.isEmpty())
+    }
+
+    @Test
+    fun inactivePaneTintIsSubtleByDesignNotABoundary() {
+        // P2-a 新增 MtInactivePaneTint / MtLightInactivePaneTint 是「微差底色」，不是结构线：
+        // 审计 §7.4 明确删掉「整栏压暗」方案（1.06:1 的变暗在视觉上等于抖动），
+        // 非活动状态改由「活动栏 2dp accent 顶边 + 栏头加重」表达。
+        // 因此这两色**不该**被当成 3:1 边界来验收 —— 如果哪天有人把它调到 3:1，
+        // 那说明有人又想把「变暗」当状态指示用，这条会红，逼着回来改设计。
+        val dark = ratio(MtInactivePaneTint, MtPaneBackground)
+        val light = ratio(MtLightInactivePaneTint, MtLightBackground)
+        assertTrue(
+            "非活动栏底色必须保持微差（< ${AA_UI}:1），状态指示交给 accent 边条；" +
+                "实测 dark=${fmt(dark)}:1 light=${fmt(light)}:1",
+            dark + 1e-9 < AA_UI && light + 1e-9 < AA_UI
+        )
     }
 
     @Test

@@ -91,7 +91,22 @@ android {
     // "not mocked" —— 这样纯逻辑（ShellEscape 的 base64 分支、AppLog 调用）也能在 JVM 里跑，
     // 无需 Robolectric。注意：它只影响 app/src/test，instrumented 测试不受影响。
     testOptions {
-        unitTests.returnDefaultValues = true
+        unitTests {
+            returnDefaultValues = true
+            // P2-a：Robolectric 需要真实资源 + AndroidManifest（FileTypeIcon 读 R.drawable，
+            // ThemeBoardShotTest 要拿真实字体与 dimens 出图）。只影响 src/test，不进 APK。
+            includeAndroidResources = true
+            // Robolectric 用例只在 debug 变体跑：
+            // createAndroidComposeRule 要启动 androidx.activity.ComponentActivity，而这条
+            // <activity> 是 debugImplementation 的 compose ui-test-manifest 合并进清单的，
+            // release 变体的合并清单里没有它 → ActivityScenario 抛 "Unable to resolve activity"。
+            // 截图 / 接线验证本质是开发期检查，放 release 跑既没意义也改变不了产物。
+            all {
+                if (name.contains("Release")) {
+                    exclude "**/uishot/**", "**/FileTypeIconWiringTest*"
+                }
+            }
+        }
     }
     
     // 配置 CMake（C++ 原生库）
@@ -132,6 +147,13 @@ dependencies {
     implementation(libs.tukaani.xz)
     implementation(libs.zstd.jni)
     testImplementation libs.junit
+    // ── P2-a：Robolectric 渲染链路（spike-screenshot 已验证）──
+    // 用于 FileTypeIcon 接线验证 + 主题令牌板出图；全部 testImplementation，APK 0 影响。
+    testImplementation 'org.robolectric:robolectric:4.14.1'
+    testImplementation 'androidx.test:core:1.6.1'
+    testImplementation 'androidx.test.ext:junit:1.2.1'
+    testImplementation platform(libs.androidx.compose.bom)
+    testImplementation 'androidx.compose.ui:ui-test-junit4'
     androidTestImplementation libs.androidx.junit
     androidTestImplementation libs.androidx.espresso.core
     androidTestImplementation platform(libs.androidx.compose.bom)

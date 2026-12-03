@@ -33,6 +33,9 @@ dependencies {
     api libs.androidx.compose.ui
     api libs.androidx.compose.ui.graphics
     api libs.androidx.compose.material3
+    // Motion.kt 直接用 animation-core 的 Easing 类型（FastOutSlowIn / LinearOutSlowIn …）；
+    // 虽然 material3 会传递进来，但令牌层出现在 API 表面就必须显式声明，不靠传递依赖。
+    api("androidx.compose.animation:animation-core")
 
     testImplementation libs.junit
 }

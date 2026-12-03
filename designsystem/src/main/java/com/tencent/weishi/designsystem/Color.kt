@@ -24,8 +24,13 @@ val MtPaneBackground = Color(0xFF1E1E2E)
 /** 卡片 / 浮层表面：surface1，比背景亮一档 */
 val MtPaneSurface = Color(0xFF313244)
 
-/** 分割线：与 surface 同色系的发丝线，仅作结构暗示（1.30:1，故意极弱） */
-val MtDivider = Color(0xFF313244)
+/**
+ * 分割线 / 分栏线：P2-a 由 `#313244` 提到 outline 级 `#6C7086`。
+ *
+ * 旧值对 #1E1E2E 只有 1.30:1，叠加 0.5dp 发丝线在多数 dpi 下等于「没有结构线」；
+ * WCAG 1.4.11 要求可见边界 ≥ 3:1，新值实测 **3.36:1**（见 ContrastTest divider_dark）。
+ */
+val MtDivider = Color(0xFF6C7086)
 
 /** 主文字：柔和蓝白，11.34:1 */
 val MtTextPrimary = Color(0xFFCDD6F4)
@@ -39,8 +44,15 @@ val MtTextTertiary = Color(0xFF9399B2)
 /** 品牌强调 / 目录色：柔和蓝，7.79:1 */
 val MtFolderAccent = Color(0xFF89B4FA)
 
-/** 选中覆盖层：surface2 */
-val MtSelectedOverlay = Color(0xFF45475A)
+/**
+ * 选中行容器：P2-a 由「accent 18% 透明叠加」改成实色 `#2C3E5C`（= MtPrimaryContainer 同值）。
+ *
+ * 透明叠加的合成结果对 #1E1E2E 只有 1.44:1，靠 alpha 永远到不了 3:1；
+ * 语义改为「实色容器 + 2dp accent 左侧指示条」，正文对比 7.44:1、指示条 5.11:1。
+ * 注：这里写字面量而不是引用 MtPrimaryContainer —— 同文件 top-level val 按声明顺序初始化，
+ * 反向引用会拿到未初始化的 0。
+ */
+val MtSelectedOverlay = Color(0xFF2C3E5C)
 
 /** 悬停 / 按压态表面：与选中层同值，语义独立便于以后微调 */
 val MtSurfaceHover = Color(0xFF45475A)
@@ -75,8 +87,11 @@ val MtOnWarning = Color(0xFF11111B)
 /** 主文字在 surface 上的语义别名（onSurface） */
 val MtOnSurface = Color(0xFFCDD6F4)
 
-/** 可见边框 / 描边：2.46:1，需要"看得出边界"的地方用它 */
-val MtOutline = Color(0xFF585B70)
+/**
+ * 可见边框 / 描边：P2-a 由 `#585B70`（2.46:1）提到 `#6C7086`，实测 **3.36:1**。
+ * 用于「必须看得出边界」的地方（分栏、输入框聚焦前边框、卡片描边）。
+ */
+val MtOutline = Color(0xFF6C7086)
 
 /** 弱描边（卡片描边、输入框静止态）：比 outline 更退后 */
 val MtOutlineVariant = Color(0xFF45475A)
@@ -166,8 +181,14 @@ val MtLightSecondary = Color(0xFF5A5D72)
 /** 三级文字：4.26:1（辅助信息 / 大字号） */
 val MtLightTextTertiary = Color(0xFF6E7185)
 
-/** 分割线：发丝线，与深色侧保持同样的"弱结构"策略 */
-val MtLightDivider = Color(0xFFDCE0E8)
+/**
+ * 分割线 / 分栏线：P2-a 由 `#DCE0E8`（1.17:1）提到 `#7E8494`，实测 **3.31:1**。
+ *
+ * 审计 §7.4 建议的 `#9AA0AE` 按 sRGB 公式重算只有 **2.32:1**（对 #FFFFFF 也只有 2.62:1），
+ * 仍不达 WCAG 1.4.11 的 3:1；故在同色相（Latte overcast 灰蓝）上加深一档到 #7E8494：
+ * 对画布 3.31:1、对纯白 3.74:1、对 chrome #E6E9EF 3.07:1 —— 三种浅色表面都过线。
+ */
+val MtLightDivider = Color(0xFF7E8494)
 
 /** 品牌强调 / 目录色：加深蓝，6.01:1（旧值 #0061A4 偏艳且偏浅） */
 val MtLightFolderAccent = Color(0xFF1657B8)
@@ -175,8 +196,14 @@ val MtLightFolderAccent = Color(0xFF1657B8)
 /** 次级表面（菜单、对话框） */
 val MtLightSurfaceVariant = Color(0xFFE6E9EF)
 
-/** 选中覆盖层：强调色低透明度铺底 */
-val MtLightSelectedOverlay = Color(0x331657B8)
+/**
+ * 选中行容器（浅色）：P2-a 由「accent 15% 透明叠加 (#331657B8)」改成实色 `#D6E2F9`
+ * （与 MtLightPrimaryContainer 同值，此处写字面量以避开同文件 top-level 初始化顺序问题）。
+ *
+ * 叠加值对 #EFF1F5 只有 1.25:1；实色容器对画布 1.15:1 不承担边界职责，
+ * 状态由「2dp accent 左条」承担：正文 10.51:1、指示条 5.21:1。
+ */
+val MtLightSelectedOverlay = Color(0xFFD6E2F9)
 
 /** 悬停 / 按压态表面 */
 val MtLightSurfaceHover = Color(0xFFE6E9EF)
@@ -193,8 +220,11 @@ val MtLightWarning = Color(0xFFA64B0A)
 /** 强调色之上的前景 */
 val MtLightOnPrimary = Color(0xFFFFFFFF)
 
-/** 可见边框 / 描边 */
-val MtLightOutline = Color(0xFFBCC0CC)
+/**
+ * 可见边框 / 描边（浅色）：P2-a 由 `#BCC0CC`（1.61:1）提到 `#7E8494`，实测 **3.31:1**。
+ * 与 [MtLightDivider] 同值（同一档结构线），分两个名字保留语义以便以后分开微调。
+ */
+val MtLightOutline = Color(0xFF7E8494)
 
 /** 弱描边 */
 val MtLightOutlineVariant = Color(0xFFDCE0E8)
@@ -325,3 +355,54 @@ val MtLightFileTypeColors = FileTypeColors(
     shell = Color(0xFF1657B8),
     unknown = Color(0xFF6E7185)
 )
+
+// ═════════════════════════════ P2-a 新增语义令牌 ═════════════════════════════
+//
+// 说明：以下常量本轮**只定义、不接线**（消费点在界面上，P2-b 统一改）。
+// 全部声明在文件末尾 —— 同文件 top-level val 按声明顺序初始化，
+// 早于被引用常量声明会拿到未初始化的 0（Color(0) = 全透明），这不是玩法。
+
+/**
+ * 非活动栏微差底色（深色）：`#241F31`，对画布 #1E1E2E 只有 1.03:1。
+ *
+ * 审计 §7.4：旧的「整栏压暗到 #1A1A1A」是 1.06:1，视觉上等于抖动，还跳过了令牌。
+ * 这里刻意**不**去凑 3:1 —— 非活动状态改由「活动栏 2dp accent 顶边 + 栏头加重」表达，
+ * 底色只做 1 档微差，避免深色界面出现一块突兀的黑区。
+ */
+val MtInactivePaneTint = Color(0xFF241F31)
+
+/**
+ * 非活动栏微差底色（浅色）：`#E9ECF2`，对画布 #EFF1F5 1.05:1。
+ *
+ * 替换旧的硬编码 `#D0D0D0`（1.36:1 且是裸灰，与 Latte 冷灰体系不搭）。
+ * 同样只做微差，状态由 accent 边条承担。
+ */
+val MtLightInactivePaneTint = Color(0xFFE9ECF2)
+
+/**
+ * 书签面板标题色。
+ *
+ * 旧实现写死 `Color(0xFF1A1A1A)` 铺在 `#23233A` 的 sheet 上 —— 1.14:1，深色下基本不可见，
+ * 是本次审计最严重的可读性缺陷。令牌直接引用正文主色（10.58:1），不写字面量。
+ */
+val MtBookmarkTitle = MtTextPrimary
+
+/**
+ * 书签面板副标题色（路径 / 来源）。
+ *
+ * 旧实现写死 `Color(0xFF5A5D72)` —— 2.36:1。令牌引用副文字色（6.87:1）。
+ */
+val MtBookmarkSubtitle = MtTextSecondary
+
+/**
+ * 书签面板标题色（浅色）：`MtLightOnSurface`，对浅色 sheet 表面 #E6E9EF 实测 11.27:1。
+ *
+ * 为什么还要一对浅色令牌：`MtBookmarkTitle` 是深色正文色（#CDD6F4），铺在浅色 sheet 上
+ * 只有 1.28:1 —— 如果浅色主题直接复用深色令牌，就等于把审计里那个 1.14:1 的缺陷
+ * 原样搬到另一侧。语义层按主题各给一套，才是 CompositionLocal 的正确用法。
+ */
+val MtLightBookmarkTitle = MtLightOnSurface
+
+/** 书签面板副标题色（浅色）：`MtLightSecondary`，对 #E6E9EF 实测 5.32:1 */
+val MtLightBookmarkSubtitle = MtLightSecondary
+

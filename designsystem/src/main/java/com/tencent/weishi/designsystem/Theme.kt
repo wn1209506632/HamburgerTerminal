@@ -162,7 +162,10 @@ fun MiniDualFileTheme(
     }
 
     CompositionLocalProvider(
-        LocalFileTypeColors provides if (useDarkTheme) MtDarkFileTypeColors else MtLightFileTypeColors
+        LocalFileTypeColors provides if (useDarkTheme) MtDarkFileTypeColors else MtLightFileTypeColors,
+        // 语义色层（P2-a）：与文件类型色同一个 CompositionLocalProvider 下发，
+        // 组件侧统一写 MaterialTheme.appColors.xxx，不再接「是否深色」布尔。
+        LocalAppColors provides if (useDarkTheme) darkAppColors else lightAppColors
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
