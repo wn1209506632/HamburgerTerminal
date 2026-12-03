@@ -4,6 +4,28 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+// ---------------------------------------------------------------------------
+// 签名口令外置：一律从 local.properties 读取（该文件已被 .gitignore 忽略，绝不入库）。
+// 口令/密钥缺失时 release 不出签名包并打 warning，而不是让整个构建直接失败，
+// 这样新 clone 的人不配密钥也能 assembleDebug / 编译验证。
+// ---------------------------------------------------------------------------
+def localProps = new Properties()
+def localPropsFile = rootProject.file('local.properties')
+if (localPropsFile.isFile()) {
+    localPropsFile.withInputStream { localProps.load(it) }
+}
+def releaseStoreFile = localProps.getProperty('release.storeFile') ?: 'release.keystore'
+def releaseStorePassword = localProps.getProperty('release.storePassword')
+def releaseKeyAlias = localProps.getProperty('release.keyAlias')
+def releaseKeyPassword = localProps.getProperty('release.keyPassword')
+def releaseSigningReady = [releaseStorePassword, releaseKeyAlias, releaseKeyPassword]
+    .every { it != null && !it.trim().isEmpty() } && file(releaseStoreFile).isFile()
+if (!releaseSigningReady) {
+    logger.warn('[signing] 未配置 release 签名：local.properties 缺少 release.storePassword / ' +
+        'release.keyAlias / release.keyPassword，或 keystore 文件不存在 → release 构建将产出未签名 APK。' +
+        ' 参考 local.properties.example。')
+}
+
 android {
     namespace 'com.tencent.weishi'
     compileSdk 36
@@ -32,11 +54,14 @@ android {
     }
 
     signingConfigs {
-        release {
-            storeFile file('release.keystore')
-            storePassword 'hamburger123'
-            keyAlias 'hamburger'
-            keyPassword 'hamburger123'
+        // 仅在 local.properties 给全口令且 keystore 存在时才声明，避免 AGP 对空签名配置报错
+        if (releaseSigningReady) {
+            release {
+                storeFile file(releaseStoreFile)
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+            }
         }
     }
 
@@ -45,7 +70,8 @@ android {
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            signingConfig signingConfigs.release
+            // 没有口令就保持未签名（AGP 允许 null），构建照样能过
+            signingConfig releaseSigningReady ? signingConfigs.release : null
         }
     }
     compileOptions {
