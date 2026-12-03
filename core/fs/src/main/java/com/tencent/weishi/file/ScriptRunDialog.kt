@@ -1,6 +1,5 @@
 package com.tencent.weishi.file
 
-import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -33,6 +32,7 @@ import com.tencent.weishi.core.termux.EmbeddedTermuxEnv
 import com.tencent.weishi.core.root.RootShell
 import com.tencent.weishi.core.prefs.TerminalPrefs
 import com.tencent.weishi.core.termux.TermuxRun
+import com.tencent.weishi.file.ui.LocalFeedback
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -71,6 +71,7 @@ internal fun ScriptRunDialog(
 ) {
     val context = LocalContext.current
     val uiScope = rememberCoroutineScope()
+    val feedback = LocalFeedback.current
     /** 纯字符串判断（零子进程）：该路径 app uid 根本读不到，必须 root。 */
     val rootRequired = remember(file.path) { needsRootForScript(file) }
     var useRoot by remember(file.path) {
@@ -158,7 +159,7 @@ internal fun ScriptRunDialog(
                     TextButton(
                         onClick = {
                             terminalPrefs.scriptExecUseRoot = useRoot
-                            Toast.makeText(context, R.string.script_prefs_saved, Toast.LENGTH_SHORT).show()
+                            feedback.success(R.string.script_prefs_saved)
                         }
                     ) {
                         Text(stringResource(R.string.script_btn_settings))

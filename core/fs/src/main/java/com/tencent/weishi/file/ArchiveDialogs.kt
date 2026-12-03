@@ -2,7 +2,6 @@ package com.tencent.weishi.file
 
 import android.os.Build
 import android.os.Environment
-import android.widget.Toast
 import com.tencent.weishi.core.common.AppLog
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -28,6 +27,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.tencent.weishi.core.res.R
+import com.tencent.weishi.file.ui.LocalFeedback
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -148,6 +148,7 @@ fun CompressDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val feedback = LocalFeedback.current
     var selectedFormat by remember { mutableStateOf(ArchiveFormat.ZIP) }
     var formatMenuOpen by remember { mutableStateOf(false) }
     var selectedLevel by remember { mutableStateOf(ZipCompressLevel.NORMAL) }
@@ -242,7 +243,7 @@ fun CompressDialog(
             TextButton(
                 onClick = {
                     if (archiveName.isBlank()) {
-                        Toast.makeText(context, R.string.compress_name_empty, Toast.LENGTH_SHORT).show()
+                        feedback.error(R.string.compress_name_empty)
                         return@TextButton
                     }
                     // Android 11+ 预检查：未获授"所有文件访问权限"时直接引导用户去设置页
@@ -259,22 +260,22 @@ fun CompressDialog(
                             val success = ArchiveUtils.compressArchive(files, target, selectedFormat, selectedLevel)
                             processing = false
                             if (success) {
-                                Toast.makeText(context, R.string.compress_success, Toast.LENGTH_SHORT).show()
+                                feedback.success(R.string.compress_success)
                                 onSuccess()
                                 onDismiss()
                             } else {
-                                Toast.makeText(context, R.string.compress_failed, Toast.LENGTH_LONG).show()
+                                feedback.error(R.string.compress_failed)
                             }
                         } catch (e: MissingBinaryException) {
                             processing = false
-                            Toast.makeText(context, R.string.error_binary_missing, Toast.LENGTH_LONG).show()
+                            feedback.error(R.string.error_binary_missing)
                         } catch (e: RootExecuteException) {
                             processing = false
                             toastErrorWithSub(context, context.getString(R.string.error_root_failed), R.string.error_root_sub)
                         } catch (e: Exception) {
                             processing = false
                             AppLog.e("ArchiveDialog", "Unexpected error", e)
-                            Toast.makeText(context, R.string.error_generic, Toast.LENGTH_LONG).show()
+                            feedback.error(R.string.error_generic)
                         }
                     }
                 },
@@ -308,6 +309,7 @@ fun ExtractDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val feedback = LocalFeedback.current
     val detectedFormat = remember(zipFile) { ArchiveUtils.detectFormat(zipFile) }
     val needsRoot = remember(zipFile) { ArchiveUtils.needsRootForFormat(zipFile) }
 
@@ -380,7 +382,7 @@ fun ExtractDialog(
             TextButton(
                 onClick = {
                     if (targetName.isBlank()) {
-                        Toast.makeText(context, R.string.extract_name_empty, Toast.LENGTH_SHORT).show()
+                        feedback.error(R.string.extract_name_empty)
                         return@TextButton
                     }
                     // Android 11+ 预检查：未获授"所有文件访问权限"时直接引导用户去设置页
@@ -397,25 +399,25 @@ fun ExtractDialog(
                             val success = ArchiveUtils.extractArchive(zipFile, targetDir)
                             processing = false
                             if (success) {
-                                Toast.makeText(context, R.string.extract_success, Toast.LENGTH_SHORT).show()
+                                feedback.success(R.string.extract_success)
                                 onSuccess()
                                 onDismiss()
                             } else {
-                                Toast.makeText(context, R.string.extract_failed, Toast.LENGTH_LONG).show()
+                                feedback.error(R.string.extract_failed)
                             }
                         } catch (e: InsufficientWritePermissionException) {
                             processing = false
                             toastErrorWithSub(context, context.getString(R.string.extract_failed_permission), R.string.error_permission_sub)
                         } catch (e: MissingBinaryException) {
                             processing = false
-                            Toast.makeText(context, R.string.error_binary_missing, Toast.LENGTH_LONG).show()
+                            feedback.error(R.string.error_binary_missing)
                         } catch (e: RootExecuteException) {
                             processing = false
                             toastErrorWithSub(context, context.getString(R.string.error_root_failed), R.string.error_root_sub)
                         } catch (e: Exception) {
                             processing = false
                             AppLog.e("ArchiveDialog", "Unexpected error", e)
-                            Toast.makeText(context, R.string.error_generic, Toast.LENGTH_LONG).show()
+                            feedback.error(R.string.error_generic)
                         }
                     }
                 },

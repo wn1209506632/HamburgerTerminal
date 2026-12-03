@@ -1,7 +1,6 @@
 package com.tencent.weishi.file
 
 import android.os.Environment
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -60,9 +59,6 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
@@ -100,6 +96,10 @@ import com.tencent.weishi.file.ui.FilterBar
 import com.tencent.weishi.file.ui.SearchDialog
 import com.tencent.weishi.file.ui.SearchResultSheet
 import com.tencent.weishi.file.ui.SelectionActionBar
+import com.tencent.weishi.file.ui.FeedbackHost
+import com.tencent.weishi.file.ui.FeedbackHostState
+import com.tencent.weishi.file.ui.FeedbackSnackbarHost
+import com.tencent.weishi.file.ui.LocalFeedback
 import com.tencent.weishi.file.SelectionRules
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
@@ -113,7 +113,13 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.io.File
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, kotlinx.coroutines.FlowPreview::class)
+/**
+ * P3-B8：反馈层宿主挂在页面最外层。
+ *
+ * 为什么不塞进 Scaffold 里面：Dialog / ModalBottomSheet 是独立子组合，
+ * 只有挂在外层（CompositionLocal 的提供点）它们才拿得到同一个 Feedback；
+ * Scaffold 的 snackbarHost 槽位再用 [FeedbackSnackbarHost] 接同一个宿主状态。
+ */
 @Composable
 fun DualPaneFileScreen(
     vm: DualPaneViewModel,
@@ -125,6 +131,35 @@ fun DualPaneFileScreen(
     onExitApp: () -> Unit = {},
     onOpenApkExtract: () -> Unit = {}
 ) {
+    FeedbackHost { feedbackHost ->
+        DualPaneFileScreenBody(
+            vm = vm,
+            settings = settings,
+            terminalPrefs = terminalPrefs,
+            onDarkThemeChange = onDarkThemeChange,
+            onOpenTerminal = onOpenTerminal,
+            onRequestStorageAccess = onRequestStorageAccess,
+            onExitApp = onExitApp,
+            onOpenApkExtract = onOpenApkExtract,
+            feedbackHost = feedbackHost
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, kotlinx.coroutines.FlowPreview::class)
+@Composable
+private fun DualPaneFileScreenBody(
+    vm: DualPaneViewModel,
+    settings: AppSettings,
+    terminalPrefs: TerminalPrefs,
+    onDarkThemeChange: (Boolean) -> Unit,
+    onOpenTerminal: (cwd: String, scriptPath: String?, runAsRoot: Boolean, extensionEnv: Boolean) -> Unit,
+    onRequestStorageAccess: () -> Unit,
+    onExitApp: () -> Unit,
+    onOpenApkExtract: () -> Unit,
+    feedbackHost: FeedbackHostState
+) {
+    val feedback = LocalFeedback.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -164,8 +199,8 @@ fun DualPaneFileScreen(
     // P3-COPY：危险操作（删除 / 移动）点击只记录待办，确认框点了「确定」才真正执行
     var pendingDelete by remember { mutableStateOf<List<File>?>(null) }
     var pendingMove by remember { mutableStateOf<List<File>?>(null) }
-    // P3-B5：多选操作栏的即时反馈走 Snackbar（不新增 Toast，棘轮口径不变）
-    val snackbarHostState = remember { SnackbarHostState() }
+    // P3-B5/B8：多选操作栏与所有操作结果的即时反馈都走统一 Snackbar 宿主，
+    // 状态由 FeedbackHost 提供，页面不再自建 SnackbarHostState
 
     fun openFileEntry(f: File) {
         when {
@@ -233,7 +268,7 @@ fun DualPaneFileScreen(
     fun transferToOtherPane(file: File, copy: Boolean, dst: File) {
         val rejectReason = FileIoUtils.checkCopyTarget(file, dst)
         if (rejectReason != null) {
-            Toast.makeText(context, rejectReason, Toast.LENGTH_LONG).show()
+            feedback.error(rejectReason)
             return
         }
         val ok = try {
@@ -242,14 +277,14 @@ fun DualPaneFileScreen(
         } catch (e: FileIoUtils.CopyRejectedException) {
             // 兜底：RootAwareFileOps 现在会 catch 掉异常返回 false，万一以后改回直接抛，
             // 也不能让「拒绝了什么」这个信息退化成通用的「操作失败」
-            Toast.makeText(context, e.message ?: "目标非法", Toast.LENGTH_LONG).show()
+            feedback.error(e.message ?: "目标非法")
             return
         }
-        Toast.makeText(
-            context,
-            if (ok) (if (copy) R.string.toast_copied else R.string.toast_moved) else R.string.error_generic,
-            Toast.LENGTH_SHORT
-        ).show()
+        if (ok) {
+            feedback.success(if (copy) R.string.toast_copied else R.string.toast_moved)
+        } else {
+            feedback.error(R.string.error_generic)
+        }
         refresh()
     }
 
@@ -260,7 +295,7 @@ fun DualPaneFileScreen(
     fun deleteFiles(files: List<File>) {
         if (files.isEmpty()) return
         val pane = vm.activePane
-        Toast.makeText(context, context.getString(R.string.delete_running, files.size), Toast.LENGTH_SHORT).show()
+        feedback.info(R.string.delete_running, files.size)
         scope.launch(Dispatchers.IO) {
             var okCount = 0
             var failCount = 0
@@ -270,12 +305,12 @@ fun DualPaneFileScreen(
             withContext(Dispatchers.Main) {
                 vm.clearSelection(pane)
                 refresh()
-                val msg = if (failCount == 0) {
-                    context.getString(R.string.delete_done, okCount)
+                // 全部成功是结果（SUCCESS）；有失败按错误处理，可长按复制失败明细
+                if (failCount == 0) {
+                    feedback.success(context.getString(R.string.delete_done, okCount))
                 } else {
-                    context.getString(R.string.delete_partial, okCount, failCount)
+                    feedback.error(context.getString(R.string.delete_partial, okCount, failCount))
                 }
-                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -289,22 +324,13 @@ fun DualPaneFileScreen(
         for (f in files) {
             if (!RootAwareFileOps.moveRecursive(f, dst)) allSuccess = false
         }
-        Toast.makeText(
-            context,
-            if (allSuccess) R.string.toast_moved else R.string.error_generic,
-            Toast.LENGTH_SHORT
-        ).show()
+        if (allSuccess) feedback.success(R.string.toast_moved) else feedback.error(R.string.error_generic)
         if (allSuccess) vm.clearSelection(pane)
         refresh()
     }
 
     /** 多选栏的即时反馈：Snackbar 不阻挡操作，也不会像 Toast 那样排队堆积。 */
-    fun hint(message: String) {
-        scope.launch {
-            snackbarHostState.currentSnackbarData?.dismiss()
-            snackbarHostState.showSnackbar(message = message, duration = SnackbarDuration.Short)
-        }
-    }
+    fun hint(message: String) = feedback.info(message)
 
     /**
      * 批量删除：>=2 项先走 B4 的确认框（pendingDelete → MtDialogs 的「删除这 N 个文件？」）；
@@ -484,7 +510,7 @@ fun DualPaneFileScreen(
                         drawerState.close()
                         // 书签跳转同样只走 navigateTo（含可读性判断与刷新）
                         if (!vm.navigateTo(vm.activePane, File(path))) {
-                            Toast.makeText(context, R.string.path_jump_error_missing, Toast.LENGTH_SHORT).show()
+                            feedback.error(R.string.path_jump_error_missing)
                         }
                     }
                 },
@@ -494,11 +520,7 @@ fun DualPaneFileScreen(
                         val target = firstOpenableInternalDir()
                         // navigateTo 内部判可读性并触发刷新，UI 不再补 refresh()
                         if (target == null || !vm.navigateTo(vm.activePane, target)) {
-                            Toast.makeText(
-                                context,
-                                R.string.drawer_internal_unavailable,
-                                Toast.LENGTH_SHORT
-                            ).show()
+                            feedback.error(R.string.drawer_internal_unavailable)
                         }
                     }
                 },
@@ -508,11 +530,7 @@ fun DualPaneFileScreen(
                         val root = File("/")
                         // FileLister.canOpenDir 内部会自动尝试 ROOT，不需要额外判断
                         if (!vm.navigateTo(vm.activePane, root)) {
-                            Toast.makeText(
-                                context,
-                                "无法访问根目录",
-                                Toast.LENGTH_SHORT
-                            ).show()
+                            feedback.error("无法访问根目录")
                         }
                     }
                 },
@@ -521,7 +539,7 @@ fun DualPaneFileScreen(
                         drawerState.close()
                         val p = vm.dirOf(vm.activePane).absolutePath
                         if (vm.activePane == 0) settings.homeLeftPath = p else settings.homeRightPath = p
-                        Toast.makeText(context, R.string.home_set, Toast.LENGTH_SHORT).show()
+                        feedback.success(R.string.home_set)
                     }
                 },
                 onApkExtract = {
@@ -557,11 +575,7 @@ fun DualPaneFileScreen(
                         
                         // FileLister.canOpenDir 内部会自动尝试 ROOT，不需要额外判断
                         if (!vm.navigateTo(vm.activePane, targetDir)) {
-                            Toast.makeText(
-                                context,
-                                "无法访问目录: ${targetDir.absolutePath}",
-                                Toast.LENGTH_SHORT
-                            ).show()
+                            feedback.error("无法访问目录: ${targetDir.absolutePath}")
                         }
                     }
                 }
@@ -573,7 +587,7 @@ fun DualPaneFileScreen(
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = paneBg,
-            snackbarHost = { SnackbarHost(snackbarHostState) },
+            snackbarHost = { FeedbackSnackbarHost(feedbackHost) },
             topBar = {
                 Column(
                     modifier = Modifier
@@ -662,7 +676,7 @@ fun DualPaneFileScreen(
                                 DropdownMenuItem(text = { Text(stringResource(R.string.menu_add_bookmark)) }, onClick = {
                                     overflowOpen = false
                                     settings.addBookmark(vm.dirOf(vm.activePane).absolutePath)
-                                    Toast.makeText(context, R.string.bookmark_added, Toast.LENGTH_SHORT).show()
+                                    feedback.success(R.string.bookmark_added)
                                 })
                                 DropdownMenuItem(text = { Text(stringResource(R.string.menu_set_home)) }, onClick = {
                                     overflowOpen = false
@@ -673,7 +687,7 @@ fun DualPaneFileScreen(
                                     } else {
                                         settings.homeRightPath = path
                                     }
-                                    Toast.makeText(context, R.string.home_set, Toast.LENGTH_SHORT).show()
+                                    feedback.success(R.string.home_set)
                                 })
                                 DropdownMenuItem(text = { Text(if (detailMode) "单行文件名" else "多行文件名（详情）") }, onClick = {
                                     overflowOpen = false

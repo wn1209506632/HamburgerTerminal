@@ -7,10 +7,11 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.webkit.MimeTypeMap
-import android.widget.Toast
 import androidx.core.content.FileProvider
 import com.tencent.weishi.core.res.R
 import com.tencent.weishi.core.common.AppLog
+import com.tencent.weishi.file.ui.FeedbackBus
+import com.tencent.weishi.file.ui.FeedbackKind
 import java.io.File
 import java.util.Locale
 
@@ -31,7 +32,7 @@ object IntentOpen {
             // 准备文件URI
             val uri = prepareFileUri(context, file)
             if (uri == null) {
-                Toast.makeText(context, "无法访问文件", Toast.LENGTH_SHORT).show()
+                FeedbackBus.post(context, "无法访问文件", FeedbackKind.ERROR)
                 return false
             }
             
@@ -57,7 +58,7 @@ object IntentOpen {
             context.startActivity(chooser)
             true
         } catch (e: Exception) {
-            Toast.makeText(context, "分享失败: ${e.message}", Toast.LENGTH_SHORT).show()
+            FeedbackBus.post(context, "分享失败: ${e.message}", FeedbackKind.ERROR)
             false
         }
     }
@@ -74,7 +75,7 @@ object IntentOpen {
         // 准备文件URI
         val uri = prepareFileUri(context, file)
         if (uri == null) {
-            Toast.makeText(context, "无法访问文件", Toast.LENGTH_SHORT).show()
+            FeedbackBus.post(context, "无法访问文件", FeedbackKind.ERROR)
             return false
         }
         
@@ -95,7 +96,7 @@ object IntentOpen {
             return tryOpenFileWithChooser(context, file)
         } catch (e: Exception) {
             AppLog.e("IntentOpen", "Failed to open file", e)
-            Toast.makeText(context, "无法打开文件: ${e.message}", Toast.LENGTH_SHORT).show()
+            FeedbackBus.post(context, "无法打开文件: ${e.message}", FeedbackKind.ERROR)
             false
         }
     }
@@ -111,7 +112,7 @@ object IntentOpen {
             // 准备可访问的文件 URI（复制到缓存目录）
             val fileUri = prepareFileUri(context, file)
             if (fileUri == null) {
-                Toast.makeText(context, "无法访问文件", Toast.LENGTH_SHORT).show()
+                FeedbackBus.post(context, "无法访问文件", FeedbackKind.ERROR)
                 return false
             }
             
@@ -131,11 +132,7 @@ object IntentOpen {
                 val activitiesWildcard = queryActivities(context, intent)
                 
                 if (activitiesWildcard.isEmpty()) {
-                    Toast.makeText(
-                        context,
-                        "没有应用可以打开此文件",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    FeedbackBus.post(context, "没有应用可以打开此文件", FeedbackKind.ERROR)
                     return false
                 }
             }
@@ -152,11 +149,7 @@ object IntentOpen {
             return true
             
         } catch (e: Exception) {
-            Toast.makeText(
-                context,
-                "打开失败: ${e.message}",
-                Toast.LENGTH_SHORT
-            ).show()
+            FeedbackBus.post(context, "打开失败: ${e.message}", FeedbackKind.ERROR)
             return false
         }
     }
@@ -170,7 +163,7 @@ object IntentOpen {
         
         val uri = prepareFileUri(context, file)
         if (uri == null) {
-            Toast.makeText(context, "无法访问文件", Toast.LENGTH_SHORT).show()
+            FeedbackBus.post(context, "无法访问文件", FeedbackKind.ERROR)
             return false
         }
         
@@ -200,7 +193,7 @@ object IntentOpen {
                 context.startActivity(view)
                 true
             } catch (_: ActivityNotFoundException) {
-                Toast.makeText(context, R.string.cannot_open_file, Toast.LENGTH_SHORT).show()
+                FeedbackBus.post(context, R.string.cannot_open_file, FeedbackKind.ERROR)
                 false
             }
         }
@@ -263,14 +256,13 @@ object IntentOpen {
                 
                 // 所有方法都失败
                 AppLog.e("IntentOpen", "❌ All file access methods failed")
-                Toast.makeText(
-                    context, 
+                FeedbackBus.post(
                     "❌ 无法读取文件\n" +
-                    "路径: ${sourceFile.absolutePath}\n" +
-                    "exists: $exists, canRead: $canRead\n" +
-                    "可能需要 Root 权限或文件已损坏", 
-                    Toast.LENGTH_LONG
-                ).show()
+                        "路径: ${sourceFile.absolutePath}\n" +
+                        "exists: $exists, canRead: $canRead\n" +
+                        "可能需要 Root 权限或文件已损坏",
+                    FeedbackKind.ERROR,
+                )
                 return null
             }
             
@@ -280,11 +272,7 @@ object IntentOpen {
         } catch (e: Exception) {
             AppLog.e("IntentOpen", "❌ Unexpected error in prepareFileUri", e)
             e.printStackTrace()
-            Toast.makeText(
-                context, 
-                "❌ 准备文件失败\n${e.javaClass.simpleName}\n${e.message}", 
-                Toast.LENGTH_LONG
-            ).show()
+            FeedbackBus.post(context, "❌ 准备文件失败\n${e.javaClass.simpleName}\n${e.message}", FeedbackKind.ERROR)
             null
         }
     }
@@ -299,7 +287,7 @@ object IntentOpen {
             
             if (sourceSize == 0L) {
                 AppLog.w("IntentOpen", "⚠ Source file is empty")
-                Toast.makeText(context, "⚠ 警告: 文件大小为 0", Toast.LENGTH_SHORT).show()
+                FeedbackBus.post(context, "⚠ 警告: 文件大小为 0", FeedbackKind.INFO)
             }
             
             // 创建缓存目录
@@ -309,7 +297,7 @@ object IntentOpen {
                 AppLog.d("IntentOpen", "Created cache directory: $created")
                 if (!created) {
                     AppLog.e("IntentOpen", "❌ Failed to create cache directory")
-                    Toast.makeText(context, "❌ 无法创建缓存目录", Toast.LENGTH_LONG).show()
+                    FeedbackBus.post(context, "❌ 无法创建缓存目录", FeedbackKind.ERROR)
                     return null
                 }
             }
@@ -338,11 +326,7 @@ object IntentOpen {
                     }
                 } catch (e: Exception) {
                     AppLog.e("IntentOpen", "❌ Copy failed", e)
-                    Toast.makeText(
-                        context, 
-                        "❌ 文件复制失败\n${e.javaClass.simpleName}: ${e.message}", 
-                        Toast.LENGTH_LONG
-                    ).show()
+                    FeedbackBus.post(context, "❌ 文件复制失败\n${e.javaClass.simpleName}: ${e.message}", FeedbackKind.ERROR)
                     return null
                 }
                 
@@ -354,11 +338,7 @@ object IntentOpen {
                 // 验证复制是否成功
                 if (cachedSize != sourceSize) {
                     AppLog.e("IntentOpen", "❌ File size mismatch! Source: $sourceSize, Cached: $cachedSize")
-                    Toast.makeText(
-                        context, 
-                        "❌ 文件复制不完整\n源: $sourceSize bytes\n缓存: $cachedSize bytes", 
-                        Toast.LENGTH_LONG
-                    ).show()
+                    FeedbackBus.post(context, "❌ 文件复制不完整\n源: $sourceSize bytes\n缓存: $cachedSize bytes", FeedbackKind.ERROR)
                     cachedFile.delete()
                     return null
                 }
@@ -368,11 +348,7 @@ object IntentOpen {
             
         } catch (e: Exception) {
             AppLog.e("IntentOpen", "❌ Error in prepareFileUriInternal", e)
-            Toast.makeText(
-                context, 
-                "❌ 文件准备失败\n${e.javaClass.simpleName}: ${e.message}", 
-                Toast.LENGTH_LONG
-            ).show()
+            FeedbackBus.post(context, "❌ 文件准备失败\n${e.javaClass.simpleName}: ${e.message}", FeedbackKind.ERROR)
             return null
         }
     }
@@ -403,19 +379,11 @@ object IntentOpen {
             uri
         } catch (e: IllegalArgumentException) {
             AppLog.e("IntentOpen", "❌ FileProvider IllegalArgumentException", e)
-            Toast.makeText(
-                context, 
-                "❌ FileProvider 配置错误\n文件路径不在允许范围内\n${file.absolutePath}", 
-                Toast.LENGTH_LONG
-            ).show()
+            FeedbackBus.post(context, "❌ FileProvider 配置错误\n文件路径不在允许范围内\n${file.absolutePath}", FeedbackKind.ERROR)
             null
         } catch (e: Exception) {
             AppLog.e("IntentOpen", "❌ FileProvider error", e)
-            Toast.makeText(
-                context, 
-                "❌ 生成 URI 失败\n${e.javaClass.simpleName}: ${e.message}", 
-                Toast.LENGTH_LONG
-            ).show()
+            FeedbackBus.post(context, "❌ 生成 URI 失败\n${e.javaClass.simpleName}: ${e.message}", FeedbackKind.ERROR)
             null
         }
     }
@@ -608,7 +576,7 @@ object IntentOpen {
         return try {
             val uri = prepareFileUri(context, file)
             if (uri == null) {
-                Toast.makeText(context, "无法访问 APK 文件", Toast.LENGTH_SHORT).show()
+                FeedbackBus.post(context, "无法访问 APK 文件", FeedbackKind.ERROR)
                 return false
             }
 
@@ -622,10 +590,10 @@ object IntentOpen {
             context.startActivity(intent)
             true
         } catch (e: ActivityNotFoundException) {
-            Toast.makeText(context, "未找到安装程序", Toast.LENGTH_SHORT).show()
+            FeedbackBus.post(context, "未找到安装程序", FeedbackKind.ERROR)
             false
         } catch (e: Exception) {
-            Toast.makeText(context, "安装失败: ${e.message}", Toast.LENGTH_SHORT).show()
+            FeedbackBus.post(context, "安装失败: ${e.message}", FeedbackKind.ERROR)
             false
         }
     }
@@ -647,11 +615,11 @@ object IntentOpen {
             
             // 检查 Root 权限
             if (!com.tencent.weishi.core.root.RootShell.isAvailable()) {
-                Toast.makeText(context, "需要 Root 权限", Toast.LENGTH_SHORT).show()
+                FeedbackBus.post(context, "需要 Root 权限", FeedbackKind.ERROR)
                 return false
             }
             
-            Toast.makeText(context, "正在安装...", Toast.LENGTH_SHORT).show()
+            FeedbackBus.post(context, "正在安装...", FeedbackKind.INFO)
             
             // 使用 Root 权限读取文件大小
             val apkPath = com.tencent.weishi.core.root.RootShell.shellSingleQuote(file.absolutePath)
@@ -659,7 +627,7 @@ object IntentOpen {
             val fileSize = sizeCheck.stdout.trim().toLongOrNull() ?: 0L
             
             if (fileSize == 0L) {
-                Toast.makeText(context, "文件无效或无法访问", Toast.LENGTH_SHORT).show()
+                FeedbackBus.post(context, "文件无效或无法访问", FeedbackKind.ERROR)
                 return false
             }
             
@@ -673,7 +641,7 @@ object IntentOpen {
             val copyResult = com.tencent.weishi.core.root.RootShell.execSu(copyCommand, 60000L)
             
             if (copyResult.exitCode != 0) {
-                Toast.makeText(context, "复制文件失败: ${copyResult.stderr.take(50)}", Toast.LENGTH_LONG).show()
+                FeedbackBus.post(context, "复制文件失败: ${copyResult.stderr.take(50)}", FeedbackKind.ERROR)
                 return false
             }
             
@@ -683,7 +651,7 @@ object IntentOpen {
             
             if (copiedSize != fileSize) {
                 com.tencent.weishi.core.root.RootShell.execSu("rm -f $tmpPathQuoted", 5000L)
-                Toast.makeText(context, "文件复制不完整", Toast.LENGTH_SHORT).show()
+                FeedbackBus.post(context, "文件复制不完整", FeedbackKind.ERROR)
                 return false
             }
             
@@ -702,7 +670,7 @@ object IntentOpen {
             val success = installResult.exitCode == 0 && output.lowercase().contains("success")
             
             if (success) {
-                Toast.makeText(context, "✅ 安装成功", Toast.LENGTH_SHORT).show()
+                FeedbackBus.post(context, "✅ 安装成功", FeedbackKind.SUCCESS)
                 return true
             } else {
                 val errorMsg = when {
@@ -712,12 +680,12 @@ object IntentOpen {
                     output.contains("INSTALL_PARSE_FAILED") -> "APK 解析失败"
                     else -> output.take(100)
                 }
-                Toast.makeText(context, "安装失败\n$errorMsg", Toast.LENGTH_LONG).show()
+                FeedbackBus.post(context, "安装失败\n$errorMsg", FeedbackKind.ERROR)
                 return false
             }
             
         } catch (e: Exception) {
-            Toast.makeText(context, "安装出错: ${e.message}", Toast.LENGTH_SHORT).show()
+            FeedbackBus.post(context, "安装出错: ${e.message}", FeedbackKind.ERROR)
             return false
         }
     }

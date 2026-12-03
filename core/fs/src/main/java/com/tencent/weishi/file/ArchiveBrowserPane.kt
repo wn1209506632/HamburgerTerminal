@@ -1,6 +1,5 @@
 package com.tencent.weishi.file
 
-import android.widget.Toast
 import com.tencent.weishi.core.common.AppLog
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -45,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tencent.weishi.core.res.R
 import com.tencent.weishi.designsystem.appColors
+import com.tencent.weishi.file.ui.LocalFeedback
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -63,6 +63,7 @@ fun ArchiveBrowserPane(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val feedback = LocalFeedback.current
     var currentPrefix by remember(zipFile) { mutableStateOf("") }
     var children by remember { mutableStateOf<List<ZipChildEntry>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
@@ -120,14 +121,10 @@ fun ArchiveBrowserPane(
                 selection = emptySet()
                 if (ok) {
                     listReloadKey++
-                    Toast.makeText(
-                        context,
-                        if (removeFromZip) R.string.archive_move_from_zip_ok else R.string.done,
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    feedback.success(if (removeFromZip) R.string.archive_move_from_zip_ok else R.string.done)
                     onTransferred()
                 } else {
-                    Toast.makeText(context, R.string.error_generic, Toast.LENGTH_LONG).show()
+                    feedback.error(R.string.error_generic)
                 }
             } catch (e: InsufficientWritePermissionException) {
                 busy = false
@@ -136,7 +133,7 @@ fun ArchiveBrowserPane(
             } catch (e: MissingBinaryException) {
                 busy = false
                 selection = emptySet()
-                Toast.makeText(context, R.string.error_binary_missing, Toast.LENGTH_LONG).show()
+                feedback.error(R.string.error_binary_missing)
             } catch (e: RootExecuteException) {
                 busy = false
                 selection = emptySet()
@@ -145,7 +142,7 @@ fun ArchiveBrowserPane(
                 busy = false
                 selection = emptySet()
                 AppLog.e("ArchiveBrowser", "Unexpected error", e)
-                Toast.makeText(context, R.string.error_generic, Toast.LENGTH_LONG).show()
+                feedback.error(R.string.error_generic)
             }
         }
     }
@@ -159,10 +156,10 @@ fun ArchiveBrowserPane(
                 busy = false
                 selection = emptySet()
                 if (ok) {
-                    Toast.makeText(context, R.string.extract_success, Toast.LENGTH_SHORT).show()
+                    feedback.success(R.string.extract_success)
                     onTransferred()
                 } else {
-                    Toast.makeText(context, R.string.extract_failed, Toast.LENGTH_LONG).show()
+                    feedback.error(R.string.extract_failed)
                 }
             } catch (e: InsufficientWritePermissionException) {
                 busy = false
@@ -171,7 +168,7 @@ fun ArchiveBrowserPane(
             } catch (e: MissingBinaryException) {
                 busy = false
                 selection = emptySet()
-                Toast.makeText(context, R.string.error_binary_missing, Toast.LENGTH_LONG).show()
+                feedback.error(R.string.error_binary_missing)
             } catch (e: RootExecuteException) {
                 busy = false
                 selection = emptySet()
@@ -180,7 +177,7 @@ fun ArchiveBrowserPane(
                 busy = false
                 selection = emptySet()
                 AppLog.e("ArchiveBrowser", "Unexpected error", e)
-                Toast.makeText(context, R.string.error_generic, Toast.LENGTH_LONG).show()
+                feedback.error(R.string.error_generic)
             }
         }
     }

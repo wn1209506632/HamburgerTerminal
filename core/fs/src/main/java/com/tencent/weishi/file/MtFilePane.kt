@@ -1,7 +1,6 @@
 package com.tencent.weishi.file
 
 import android.content.Context
-import android.widget.Toast
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.Spring
@@ -59,6 +58,9 @@ import com.tencent.weishi.core.root.RootShell
 import com.tencent.weishi.designsystem.RowHeight
 import com.tencent.weishi.designsystem.Space
 import com.tencent.weishi.designsystem.appColors
+import com.tencent.weishi.file.ui.FeedbackBus
+import com.tencent.weishi.file.ui.FeedbackKind
+import com.tencent.weishi.file.ui.LocalFeedback
 import com.tencent.weishi.file.ui.SwipeSelectionState
 import com.tencent.weishi.file.ui.ellipsizeMiddleFileName
 import com.tencent.weishi.file.ui.fileRowSwipe
@@ -135,6 +137,7 @@ internal fun FilePane(
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+    val feedback = LocalFeedback.current
     val selection = vm.selection(paneIndex)
     val isActive = vm.activePane == paneIndex
     // P2-b：深浅切换只在 MiniDualFileTheme 里发生，组件只读语义令牌
@@ -416,7 +419,7 @@ internal fun FilePane(
                                                 try {
                                                     IntentOpen.tryInstallApkDirect(context, entry.file)
                                                 } catch (_: Exception) {
-                                                    Toast.makeText(context, context.getString(R.string.error_generic), Toast.LENGTH_SHORT).show()
+                                                    feedback.error(context.getString(R.string.error_generic))
                                                 }
                                             }
                                             !entry.isDirectory &&
@@ -512,11 +515,11 @@ internal fun FilePane(
                                             val ok = RootAwareFileOps.copyRecursive(file, dst)
                                             if (!ok) allSuccess = false
                                         }
-                                        Toast.makeText(
-                                            context,
-                                            if (allSuccess) R.string.toast_copied else R.string.error_generic,
-                                            Toast.LENGTH_SHORT
-                                        ).show()
+                                        if (allSuccess) {
+                                            feedback.success(R.string.toast_copied)
+                                        } else {
+                                            feedback.error(R.string.error_generic)
+                                        }
                                         if (allSuccess) vm.clearSelection(paneIndex)
                                         onRefresh()
                                     }
@@ -727,7 +730,7 @@ internal fun FilePane(
 
 internal fun pasteTo(context: Context, vm: DualPaneViewModel, pane: Int, onDone: () -> Unit = {}) {
     if (!FileClipboard.hasContent) {
-        Toast.makeText(context, R.string.clipboard_empty, Toast.LENGTH_SHORT).show()
+        FeedbackBus.post(context, R.string.clipboard_empty, FeedbackKind.ERROR)
         return
     }
     val dst = vm.dirOf(pane)
@@ -745,14 +748,14 @@ internal fun pasteTo(context: Context, vm: DualPaneViewModel, pane: Int, onDone:
         FileClipboard.clear()
     }
     if (ok) {
-        Toast.makeText(
+        FeedbackBus.post(
             context,
             if (mode == FileClipboard.Mode.COPY) R.string.toast_copied else R.string.toast_moved,
-            Toast.LENGTH_SHORT
-        ).show()
+            FeedbackKind.SUCCESS,
+        )
         onDone()
     } else {
-        Toast.makeText(context, R.string.error_generic, Toast.LENGTH_SHORT).show()
+        FeedbackBus.post(context, R.string.error_generic, FeedbackKind.ERROR)
     }
 }
 

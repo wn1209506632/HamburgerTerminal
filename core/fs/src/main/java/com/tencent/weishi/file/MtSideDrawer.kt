@@ -77,6 +77,7 @@ import com.tencent.weishi.designsystem.Easing
 import com.tencent.weishi.designsystem.Radius
 import com.tencent.weishi.designsystem.RowHeight
 import com.tencent.weishi.designsystem.appColors
+import com.tencent.weishi.file.ui.LocalFeedback
 import androidx.core.graphics.drawable.toBitmap
 import java.io.File
 import kotlin.math.roundToInt
@@ -125,6 +126,7 @@ internal fun MtSideDrawerContent(
     val internalVol = remember { StorageStats.internalVolume() }
     val rootVol = remember { StorageStats.rootVolume() }
     val context = LocalContext.current
+    val feedback = LocalFeedback.current
     val appIcon = remember(context.packageName) {
         try {
             context.packageManager.getApplicationIcon(context.packageName).toBitmap(128, 128).asImageBitmap()
@@ -332,11 +334,7 @@ internal fun MtSideDrawerContent(
                             try {
                                 context.startActivity(intent)
                             } catch (e: Exception) {
-                                android.widget.Toast.makeText(
-                                    context,
-                                    "\u65E0\u6CD5\u6253\u5F00\u94FE\u63A5",
-                                    android.widget.Toast.LENGTH_SHORT
-                                ).show()
+                                feedback.error("\u65E0\u6CD5\u6253\u5F00\u94FE\u63A5")
                             }
                         },
                     )
@@ -351,11 +349,7 @@ internal fun MtSideDrawerContent(
                             try {
                                 context.startActivity(intent)
                             } catch (e: Exception) {
-                                android.widget.Toast.makeText(
-                                    context,
-                                    "\u65E0\u6CD5\u6253\u5F00\u94FE\u63A5",
-                                    android.widget.Toast.LENGTH_SHORT
-                                ).show()
+                                feedback.error("\u65E0\u6CD5\u6253\u5F00\u94FE\u63A5")
                             }
                         },
                     )

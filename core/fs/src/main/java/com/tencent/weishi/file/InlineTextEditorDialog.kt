@@ -1,6 +1,5 @@
 package com.tencent.weishi.file
 
-import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -54,6 +53,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.tencent.weishi.core.res.R
+import com.tencent.weishi.file.ui.LocalFeedback
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -68,6 +68,7 @@ internal fun InlineTextEditorOverlay(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val feedback = LocalFeedback.current
     val cacheDir = context.cacheDir
 
     var textFieldValue by remember(file.path) { mutableStateOf(TextFieldValue("")) }
@@ -147,11 +148,11 @@ internal fun InlineTextEditorOverlay(
                                     }
                                     if (ok) {
                                         dirty = false
-                                        Toast.makeText(context, R.string.editor_saved, Toast.LENGTH_SHORT).show()
+                                        feedback.success(R.string.editor_saved)
                                         onSaved()
                                         onClose()
                                     } else {
-                                        Toast.makeText(context, R.string.editor_save_failed, Toast.LENGTH_LONG).show()
+                                        feedback.error(R.string.editor_save_failed)
                                     }
                                 }
                             },
@@ -216,7 +217,7 @@ internal fun InlineTextEditorOverlay(
                                             selection = TextRange(index, index + searchQuery.length)
                                         )
                                     } else {
-                                        Toast.makeText(context, R.string.editor_search_not_found, Toast.LENGTH_SHORT).show()
+                                        feedback.error(R.string.editor_search_not_found)
                                     }
                                 }
                             },

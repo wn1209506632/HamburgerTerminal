@@ -3,7 +3,6 @@ package com.tencent.weishi.file
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -51,6 +50,9 @@ import com.tencent.weishi.core.res.R
 import com.tencent.weishi.core.prefs.AppSettings
 import com.tencent.weishi.core.root.RootShell
 import com.tencent.weishi.designsystem.appColors
+import com.tencent.weishi.file.ui.FeedbackBus
+import com.tencent.weishi.file.ui.FeedbackKind
+import com.tencent.weishi.file.ui.LocalFeedback
 import java.io.File
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -85,6 +87,7 @@ internal fun MtDialogs(
     propsRefreshTick: Int = 0,
     onDarkThemeChange: (Boolean) -> Unit
 ) {
+    val feedback = LocalFeedback.current
     // P2-b：组件不再接「是否深色」，取色统一走语义令牌；开关状态读设置本身
     val c = MaterialTheme.appColors
     val accentCol = c.accent
@@ -529,11 +532,7 @@ internal fun MtDialogs(
                                             if (suPathInput.isNotBlank()) {
                                                 settings.customSuPath = suPathInput.trim()
                                                 com.tencent.weishi.core.root.SuResolver.applyCustomSuPath(suPathInput) {
-                                                    Toast.makeText(
-                                                        context,
-                                                        "已保存为默认 su 路径",
-                                                        Toast.LENGTH_SHORT
-                                                    ).show()
+                                                    feedback.success("已保存为默认 su 路径")
                                                     rootProbeKey++
                                                     refresh()
                                                 }
@@ -616,10 +615,10 @@ internal fun MtDialogs(
             confirmButton = {
                 Button(onClick = {
                     if (RootAwareFileOps.rename(target, nameValue.text.trim())) {
-                        Toast.makeText(context, R.string.done, Toast.LENGTH_SHORT).show()
+                        feedback.success(R.string.done)
                         refresh()
                     } else {
-                        Toast.makeText(context, R.string.error_generic, Toast.LENGTH_SHORT).show()
+                        feedback.error(R.string.error_generic)
                     }
                     setRename(null)
                 }) { Text(stringResource(R.string.ok)) }
@@ -708,7 +707,7 @@ internal fun MtDialogs(
                         if (chownTxt.isNotBlank()) {
                             RootShell.chown(file.absolutePath, chownTxt.trim())
                         }
-                        Toast.makeText(context, if (ok) R.string.done else R.string.error_generic, Toast.LENGTH_SHORT).show()
+                        if (ok) feedback.success(R.string.done) else feedback.error(R.string.error_generic)
                         refresh()
                     }) { Text(stringResource(R.string.apply_perm)) }
                     Text(
@@ -890,11 +889,12 @@ private fun CopyablePropLine(label: String, copyValue: String, context: Context)
     )
 }
 
-/** 复制路径到剪贴板 + 统一 Toast（顶栏 / 属性弹窗共用，提示文案只有一处）。 */
+/** 复制路径到剪贴板 + 统一提示（顶栏 / 属性弹窗共用，提示文案只有一处）。 */
 internal fun copyPathToClipboard(context: Context, path: String) {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     clipboard.setPrimaryClip(ClipData.newPlainText("path", path))
-    Toast.makeText(context, R.string.toast_path_copied, Toast.LENGTH_SHORT).show()
+    // 没有宿主（例如独立预览）时 FeedbackBus 自己退回 Toast，不丢提示
+    FeedbackBus.post(context, R.string.toast_path_copied, FeedbackKind.SUCCESS)
 }
 
 internal enum class CreateKind { FOLDER, FILE }
@@ -936,10 +936,10 @@ internal fun nameSuggest(dir: File): String {
 internal fun createFolder(context: Context, parent: File, name: String, onDone: () -> Unit = {}) {
     if (name.isBlank()) return
     if (RootAwareFileOps.mkdir(parent, name)) {
-        Toast.makeText(context, R.string.done, Toast.LENGTH_SHORT).show()
+        FeedbackBus.post(context, R.string.done, FeedbackKind.SUCCESS)
         onDone()
     } else {
-        Toast.makeText(context, R.string.error_generic, Toast.LENGTH_SHORT).show()
+        FeedbackBus.post(context, R.string.error_generic, FeedbackKind.ERROR)
     }
 }
 
@@ -947,7 +947,7 @@ internal fun createEmptyFile(context: Context, parent: File, name: String, onDon
     if (name.isBlank()) return
     val f = File(parent, name)
     if (f.exists()) {
-        Toast.makeText(context, R.string.exists, Toast.LENGTH_SHORT).show()
+        FeedbackBus.post(context, R.string.exists, FeedbackKind.ERROR)
         return
     }
     val ok = try {
@@ -956,9 +956,9 @@ internal fun createEmptyFile(context: Context, parent: File, name: String, onDon
         RootShell.execSu("touch ${RootShell.shellSingleQuote(f.absolutePath)}").exitCode == 0
     }
     if (ok) {
-        Toast.makeText(context, R.string.done, Toast.LENGTH_SHORT).show()
+        FeedbackBus.post(context, R.string.done, FeedbackKind.SUCCESS)
         onDone()
     } else {
-        Toast.makeText(context, R.string.error_generic, Toast.LENGTH_SHORT).show()
+        FeedbackBus.post(context, R.string.error_generic, FeedbackKind.ERROR)
     }
 }

@@ -388,4 +388,9 @@
     <string name="selection_type_done">已选中 %1$d 项</string>
     <string name="selection_copy_done">已复制 %1$d 项到另一栏</string>
     <string name="selection_copy_failed">复制没成，看看权限或空间</string>
+
+    <!-- P3-B8：统一反馈层（Snackbar） -->
+    <string name="feedback_copy_label">复制</string>
+    <string name="feedback_copied">已复制</string>
+    <string name="feedback_long_press_copy">长按整条可复制错误全文</string>
 </resources>
