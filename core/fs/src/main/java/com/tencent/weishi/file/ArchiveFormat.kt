@@ -83,7 +83,7 @@ enum class ArchiveFormat {
                 name.endsWith(".tar.zst") || name.endsWith(".tzst") -> TAR_ZST
                 name.endsWith(".tar") -> TAR
                 name.endsWith(".zip") || name.endsWith(".jar") || name.endsWith(".apk") ||
-                    isApkLikeName(name) -> ZIP
+                    isApkFileName(name) -> ZIP
                 name.endsWith(".7z") -> SEVEN_Z
                 name.endsWith(".rar") -> RAR
                 name.endsWith(".gz") -> GZ

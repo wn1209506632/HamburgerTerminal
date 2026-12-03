@@ -9,6 +9,8 @@
 #   4. lint       : :app:lintDebug（非阻断，只归档报告，因为存量告警未清理）
 #   5. ratchet    : 架构/一致性棘轮 —— 症状计数不许增长、测试不许减少、
 #                   测试源码里不许出现删除 API 与绝对盘符路径
+#                   症状计数扫全部生产源码模块（:app / :core:* / :designsystem），
+#                   不只 :app —— 否则把代码搬到 core/ 就能让计数凭空下落（假绿）
 #
 # 退出码：0 = 全部通过；1 = 有阻断项失败；2 = 环境/参数错误
 #
@@ -28,7 +30,23 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SANDBOX="D:/Hermes/cache/runs/20261203-hamburger/phase-p0"
 LOG_DIR="$SANDBOX/logs"
 EVIDENCE_DIR="$SANDBOX/evidence"
-MAIN_SRC="$REPO_ROOT/app/src/main/java/com/tencent/weishi"
+# 生产源码根：模块拆分（B4a/B4b）后代码分布在 :app / :core:* / :designsystem，
+# 棘轮必须扫全部生产模块；只扫 :app 会让搬到 core/ 的代码逃出门禁。
+# 只取 src/main/java，不碰 src/test（测试里的字面量不是债务）与 build/ 产物。
+MAIN_SRC_DIRS=("$REPO_ROOT/app/src/main/java/com/tencent/weishi")
+for d in "$REPO_ROOT"/core/*/src/main/java/com/tencent/weishi \
+         "$REPO_ROOT/designsystem/src/main/java/com/tencent/weishi"; do
+  [[ -d "$d" ]] && MAIN_SRC_DIRS+=("$d")
+done
+# execSu( 只统计 file/ 包内（UI 层直连 root 的症状），逐模块取实际存在的 file/ 目录
+FILE_SRC_DIRS=()
+for d in "${MAIN_SRC_DIRS[@]}"; do
+  [[ -d "$d/file" ]] && FILE_SRC_DIRS+=("$d/file")
+done
+if [[ ${#MAIN_SRC_DIRS[@]} -eq 0 || ${#FILE_SRC_DIRS[@]} -eq 0 ]]; then
+  echo "FATAL: 生产源码目录缺失（MAIN_SRC_DIRS=${#MAIN_SRC_DIRS[@]} FILE_SRC_DIRS=${#FILE_SRC_DIRS[@]}）" >&2
+  exit 2
+fi
 # 测试源码可能在多个模块（:app 与 :core:*），棘轮必须统计全部，否则拆分模块会
 # 让 @Test 计数凭空掉下来，触发假红。
 TEST_ROOTS=$(find "$REPO_ROOT" -type d -path "*/src/test/java" -not -path "*/build/*" 2>/dev/null | sort)
@@ -99,12 +117,13 @@ count_matches() {
 }
 
 print_baseline_now() {
-  echo "DARK_THEME_BRANCH_MAX=$(count_matches 'if \(darkTheme\)' "$MAIN_SRC")"
-  echo "DARK_THEME_ANY_MAX=$(count_matches 'darkTheme' "$MAIN_SRC")"
-  echo "BARE_COLOR_MAX=$(count_matches 'Color\(0x' --exclude-dir=theme "$MAIN_SRC")"
-  echo "HARDCODED_FONT_SIZE_MAX=$(count_matches 'fontSize *= *[0-9]+(\.[0-9]+)?\.sp' "$MAIN_SRC")"
-  echo "TOAST_MAX=$(count_matches 'Toast\.makeText' "$MAIN_SRC")"
-  echo "EXECSU_IN_FILE_MAX=$(count_matches 'execSu\(' "$MAIN_SRC/file")"
+  echo "DARK_THEME_BRANCH_MAX=$(count_matches 'if \(darkTheme\)' "${MAIN_SRC_DIRS[@]}")"
+  echo "DARK_THEME_ANY_MAX=$(count_matches 'darkTheme' "${MAIN_SRC_DIRS[@]}")"
+  # 主题定义本身不算裸色值：拆分前是 ui/theme/，拆分后是 :designsystem 模块，两者都排除
+  echo "BARE_COLOR_MAX=$(count_matches 'Color\(0x' --exclude-dir=theme --exclude-dir=designsystem "${MAIN_SRC_DIRS[@]}")"
+  echo "HARDCODED_FONT_SIZE_MAX=$(count_matches 'fontSize *= *[0-9]+(\.[0-9]+)?\.sp' "${MAIN_SRC_DIRS[@]}")"
+  echo "TOAST_MAX=$(count_matches 'Toast\.makeText' "${MAIN_SRC_DIRS[@]}")"
+  echo "EXECSU_IN_FILE_MAX=$(count_matches 'execSu\(' "${FILE_SRC_DIRS[@]}")"
   echo "MIN_UNIT_TESTS=$(count_matches '@Test' $TEST_ROOTS)"
   echo "MIN_TEST_CLASSES=$(grep -rlE '@Test' --include='*.kt' $TEST_ROOTS 2>/dev/null | wc -l | tr -d ' ')"
 }
@@ -208,12 +227,12 @@ check_min() {
   fi
 }
 
-check_max "darkTheme 分支数"        "$(count_matches 'if \(darkTheme\)' "$MAIN_SRC")"      "$DARK_THEME_BRANCH_MAX"
-check_max "darkTheme 引用数"        "$(count_matches 'darkTheme' "$MAIN_SRC")"             "$DARK_THEME_ANY_MAX"
-check_max "裸 Color(0x…) 数"        "$(count_matches 'Color\(0x' --exclude-dir=theme "$MAIN_SRC")" "$BARE_COLOR_MAX"
-check_max "硬编码字号数"            "$(count_matches 'fontSize *= *[0-9]+(\.[0-9]+)?\.sp' "$MAIN_SRC")" "$HARDCODED_FONT_SIZE_MAX"
-check_max "Toast.makeText 数"       "$(count_matches 'Toast\.makeText' "$MAIN_SRC")"       "$TOAST_MAX"
-check_max "file/ 内直调 execSu( 数"  "$(count_matches 'execSu\(' "$MAIN_SRC/file")"         "$EXECSU_IN_FILE_MAX"
+check_max "darkTheme 分支数"        "$(count_matches 'if \(darkTheme\)' "${MAIN_SRC_DIRS[@]}")"      "$DARK_THEME_BRANCH_MAX"
+check_max "darkTheme 引用数"        "$(count_matches 'darkTheme' "${MAIN_SRC_DIRS[@]}")"             "$DARK_THEME_ANY_MAX"
+check_max "裸 Color(0x…) 数"        "$(count_matches 'Color\(0x' --exclude-dir=theme --exclude-dir=designsystem "${MAIN_SRC_DIRS[@]}")" "$BARE_COLOR_MAX"
+check_max "硬编码字号数"            "$(count_matches 'fontSize *= *[0-9]+(\.[0-9]+)?\.sp' "${MAIN_SRC_DIRS[@]}")" "$HARDCODED_FONT_SIZE_MAX"
+check_max "Toast.makeText 数"       "$(count_matches 'Toast\.makeText' "${MAIN_SRC_DIRS[@]}")"       "$TOAST_MAX"
+check_max "file/ 内直调 execSu( 数"  "$(count_matches 'execSu\(' "${FILE_SRC_DIRS[@]}")"         "$EXECSU_IN_FILE_MAX"
 check_min "@Test 用例数"            "$(count_matches '@Test' $TEST_ROOTS)"                 "$MIN_UNIT_TESTS"
 check_min "测试类文件数"            "$(grep -rlE '@Test' --include='*.kt' $TEST_ROOTS 2>/dev/null | wc -l | tr -d ' ')" "$MIN_TEST_CLASSES"
 

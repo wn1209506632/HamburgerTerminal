@@ -724,7 +724,7 @@ object IntentOpen {
      * 根据文件获取 MIME 类型（含 APK 后缀识别，如 .apk.1）。
      */
     private fun getMimeTypeForFile(file: File): String {
-        if (isApkLikeName(file.name)) return "application/vnd.android.package-archive"
+        if (isApkFileName(file.name)) return "application/vnd.android.package-archive"
         val ext = file.extension.lowercase(Locale.getDefault())
         return getMimeType(ext)
     }

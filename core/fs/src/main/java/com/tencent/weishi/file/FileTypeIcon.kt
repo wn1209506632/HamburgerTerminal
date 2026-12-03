@@ -7,15 +7,6 @@ import androidx.compose.ui.graphics.painter.Painter
 import com.tencent.weishi.core.res.R
 
 /**
- * 判断文件名是否为 APK（含浏览器下载追加序号后缀，如 .apk.1）。
- */
-fun isApkFileName(name: String): Boolean {
-    val lower = name.lowercase()
-    return lower.endsWith(".apk") ||
-        Regex("""\.apk\.\d+$""").containsMatchIn(lower)
-}
-
-/**
  * 按扩展名返回类型着色（Catppuccin 风格配色）。
  */
 object FileTypeIcon {
