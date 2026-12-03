@@ -40,8 +40,13 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // 真机几乎均为 arm64；仅打包该 ABI 可明显减小 APK（x86 模拟器需 -PallEmbeddedAbis）
+        // P4：模拟器（kuromi_root / x86_64）验证时额外加 -PemuX86_64 —— 只影响该次构建，
+        // 默认 assembleDebug 产物仍是 arm64-only。
         ndk {
             abiFilters 'arm64-v8a'
+            if (project.hasProperty('emuX86_64')) {
+                abiFilters 'x86_64'
+            }
         }
         
         // CMake 配置

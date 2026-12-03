@@ -4,9 +4,12 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.util.Log
+import com.termux.terminal.TerminalColors
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
+import com.termux.terminal.TextStyle
 import com.termux.view.TerminalView
+import java.io.File
 
 /**
  * 真 PTY 会话（P4-1）：Termux [TerminalSession] 的最小封装。
@@ -27,6 +30,24 @@ import com.termux.view.TerminalView
  *    UTF-8 编码）和 `write(byte[], int, int)`。
  */
 class PtySession(private val context: Context) {
+
+    /**
+     * 一条 shell 启动方式。su 的方言不统一，必须按「设备上真的有什么」来选：
+     *
+     * - KernelSU / Magisk 的 su：`su -c "..."`（spike 真机验证，得到 `:/ #`）。
+     * - AOSP / toybox 的 su（模拟器就是这套）：`su [WHO [COMMAND...]]`，
+     *   传 `-c` 直接报 `su: invalid uid/gid '-c'`，只能 `su root /system/bin/sh -i`。
+     * - 没有可用的 su：退回普通 sh（`:/ $`），PTY 本身照样是真 PTY。
+     *
+     * [asRoot] 只影响 UI 文案与脚本链里的 PATH 处理，不参与选择逻辑。
+     */
+    data class ShellSpec(
+        val path: String,
+        val args: Array<String>,
+        val asRoot: Boolean,
+    ) {
+        val label: String get() = if (asRoot) "root · $path" else "普通用户 · $path"
+    }
 
     companion object {
         private const val TAG = "PtySession"
@@ -55,6 +76,28 @@ class PtySession(private val context: Context) {
             "ANDROID_ROOT=/system",
             "ANDROID_DATA=/data",
         )
+
+        /**
+         * 候选链，按优先级排列；[PtyTerminalView] 在「一个字符都没输出就退出」时自动试下一条。
+         *
+         * 注意 [File.canExecute] 是**按本应用 uid** 判断的：模拟器上
+         * `/system/xbin/su` 是 `-rwsr-x--- root shell`，app 根本执行不了，这里就会被跳过，
+         * 不会白弹一次失败。
+         */
+        fun shellCandidates(): List<ShellSpec> = buildList {
+            val binSu = File("/system/bin/su")
+            if (binSu.canExecute()) {
+                add(ShellSpec(binSu.absolutePath, arrayOf("-c", "exec /system/bin/sh -i"), asRoot = true))
+            }
+            val xbinSu = File("/system/xbin/su")
+            if (xbinSu.canExecute()) {
+                add(ShellSpec(xbinSu.absolutePath, arrayOf("root", "/system/bin/sh", "-i"), asRoot = true))
+            }
+            val sh = File("/system/bin/sh")
+            if (sh.canExecute()) {
+                add(ShellSpec(sh.absolutePath, arrayOf("-i"), asRoot = false))
+            }
+        }
     }
 
     /** 当前会话；PTY 未启动（view 还没有尺寸）时 [TerminalSession.getEmulator] 仍为 null。 */
@@ -78,6 +121,47 @@ class PtySession(private val context: Context) {
     val isRunning: Boolean get() = session?.isRunning == true
 
     val pid: Int get() = session?.pid ?: -1
+
+    /** PTY 真实行列（emulator 未就绪时为 0）。脚本链的 COLUMNS/LINES 用它，比 dp 估算准。 */
+    val columns: Int get() = session?.emulator?.mColumns ?: 0
+    val rows: Int get() = session?.emulator?.mRows ?: 0
+
+    /** 是否收到过任何输出。用于判断「su 一启动就 exit=1」这种连提示符都没出的失败。 */
+    var hasOutput: Boolean = false
+        private set
+
+    /**
+     * 主题：Termux 0.118.0 的 [TerminalView] **没有** `setColor()`（AAR 里根本没有这个 API），
+     * 颜色来自 `TerminalEmulator.mColors`。所以这里直接写调色板：
+     * - `mCurrentColors` 立即生效；
+     * - `COLOR_SCHEME.mDefaultColors` 一起改，否则 shell 里一次 `reset`/OSC 重置就弹回 Termux 黑白。
+     * 写完刷一次屏幕，等价于 setColor 的重绘。
+     */
+    fun setColors(foregroundArgb: Int, backgroundArgb: Int) {
+        val colors = session?.emulator?.mColors ?: return
+        val defaults = TerminalColors.COLOR_SCHEME.mDefaultColors
+        for (palette in arrayOf(colors.mCurrentColors, defaults)) {
+            palette[TextStyle.COLOR_INDEX_FOREGROUND] = foregroundArgb
+            palette[TextStyle.COLOR_INDEX_BACKGROUND] = backgroundArgb
+            palette[TextStyle.COLOR_INDEX_CURSOR] = foregroundArgb
+        }
+        attachedView?.onScreenUpdated()
+    }
+
+    /**
+     * 子进程 env：默认 env + `TMPDIR`。
+     *
+     * 为什么必须有 TMPDIR：脚本链最后一步是 `busybox script -q -c "$WISHI_CMD"`，busybox 的
+     * `script` 在 Android 上找不到 TMPDIR 时会去 `/data/local` 建临时文件 —— app uid 写不进去，
+     * 直接 `can't create temporary file /data/local/xxx.tmp: Permission denied`，整条脚本链在最后
+     * 一步挂掉。旧的管道版 [ShellSession] 是把 `context.cacheDir` 当 TMPDIR 传给子进程的，
+     * PTY 这里必须补回来。
+     */
+    private fun envWithTmp(): Array<String> {
+        val tmp = File(context.cacheDir, "pty-tmp")
+        runCatching { tmp.mkdirs() }
+        return defaultEnv() + "TMPDIR=${tmp.absolutePath}"
+    }
 
     /**
      * 创建（首次）并 attach 会话。重复调用复用同一个运行中的会话，不会重复 spawn root shell。
@@ -103,7 +187,7 @@ class PtySession(private val context: Context) {
                 shellPath,
                 cwd,
                 args.copyOf(),
-                defaultEnv(),
+                envWithTmp(),
                 DEFAULT_TRANSCRIPT_ROWS,
                 client,
             ).also {
@@ -154,6 +238,7 @@ class PtySession(private val context: Context) {
          * 不调 onScreenUpdated() 的话，attach 时画一次黑屏后永远不重绘。
          */
         override fun onTextChanged(session: TerminalSession?) {
+            hasOutput = true
             attachedView?.onScreenUpdated()
         }
 

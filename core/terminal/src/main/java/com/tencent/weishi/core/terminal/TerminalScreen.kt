@@ -3,25 +3,14 @@ package com.tencent.weishi.core.terminal
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.pm.ApplicationInfo
-import android.util.Log
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
@@ -29,8 +18,13 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -39,33 +33,36 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.tencent.weishi.core.common.ShellEscape
 import com.tencent.weishi.core.prefs.TerminalPrefs
 import com.tencent.weishi.core.res.R
 import com.tencent.weishi.core.root.RootShell
+import com.tencent.weishi.core.terminal.pty.PtySession
+import com.tencent.weishi.core.terminal.ui.PtyTerminalHandle
+import com.tencent.weishi.core.terminal.ui.PtyTerminalView
+import com.tencent.weishi.core.terminal.ui.TermSeq
+import com.tencent.weishi.core.terminal.ui.TerminalKeyBar
 import com.tencent.weishi.core.termux.EmbeddedTermuxEnv
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 import kotlin.text.Charsets
 
@@ -163,29 +160,21 @@ private fun classifyPendingExecPath(path: String): PendingExecKind {
     return defaultExecKindForPath(path)
 }
 
-/** 剥离 CSI/OSC，便于 Compose Text 显示 TUI 中的可读文本（非完整 VT 仿真）。 */
-private val ansiCsiPattern = Regex("""\u001B\[[\d;?]*[A-Za-z]""")
-private val ansiOscPattern = Regex("""\u001B\][^\u0007]*\u0007""")
-
-private fun sanitizeTerminalOutputForText(chunk: String, keepAnsi: Boolean = false): String {
-    if (chunk.isEmpty()) return chunk
-    var t = chunk.replace("\r\n", "\n").replace('\r', '\n')
-    if (!keepAnsi) {
-        t = ansiCsiPattern.replace(t, "")
-    }
-    t = ansiOscPattern.replace(t, "")
-    return t
-}
-
 /**
- * 交互菜单依赖 `script -q -c`；PROG 用 [WISHI_CMD]（base64 注入），避免 `-c "bash "$V""` 被 shell 截断。
+ * 执行收尾。
+ *
+ * 旧实现（`ProcessBuilder` 管道 + Compose Text）没有 tty，只能靠 `busybox script -q -c` 或系统
+ * `script` 伪造一个；P4 起这条命令直接跑在 termux 的**真 PTY** 里（forkpty + `sh -i`），tty 语义
+ * 由 PTY 本身提供，再套一层 `script` 反而有害：
+ * - busybox 1.36 的 `script -c PROG` **不是** `sh -c`（usage 写的是 "Run PROG, not shell"）：
+ *   它按空格切词后直接 exec，遇到 `'…/bash' '…/x.sh'` 这种带引号的路径必然 ENOENT，
+ *   实测报 `script: sh: No such file or directory`，整条链死在最后一步；
+ * - 真 PTY 里再开一层 pty 会让菜单程序的 winsize / 前台进程组归属错乱。
+ *
+ * 其余判定逻辑（ELF/bash/POSIX 分类、内置运行时缺失的中文提示、base64 路径注入）一行没动。
  */
-private fun appendExecWithPseudoTty(sb: StringBuilder, busyboxQuoted: String) {
-    sb.append("if [ -x ").append(busyboxQuoted).append(" ]; then ")
-    sb.append(busyboxQuoted).append(" script -q -c \"\$WISHI_CMD\" /dev/null 2>&1")
-    sb.append("; elif command -v script >/dev/null 2>&1; then ")
-    sb.append("script -q -c \"\$WISHI_CMD\" /dev/null 2>&1")
-    sb.append("; else eval \"\$WISHI_CMD\" 2>&1; fi")
+private fun appendExecWithPseudoTty(sb: StringBuilder) {
+    sb.append("eval \"\$WISHI_CMD\" 2>&1")
 }
 
 /**
@@ -278,7 +267,6 @@ private fun buildRunPendingPathCommand(
 
     val kind = execKind
     val busyboxAbs = bundledBusybox
-    val busyboxQuoted = shellQuote(busyboxAbs)
     val cwdAssign = ShellEscape.shellAssignPathFromBase64("WISHI_CWD", workDir, busyboxAbs)
     val cwdRef = ShellEscape.shellExpandVar("WISHI_CWD")
     val pathQuoted = ShellEscape.shellSingleQuote(pendingPath)
@@ -298,10 +286,22 @@ private fun buildRunPendingPathCommand(
         append("cd ").append(cwdRef).append(" && ")
         // 不再 2>/dev/null：chmod 真出错就让它在终端里说出来
         append("chmod +x ").append(pathQuoted).append(" && ")
-        appendExecWithPseudoTty(this, busyboxQuoted)
+        appendExecWithPseudoTty(this)
     }
 }
 
+/**
+ * 终端页（P4-2）：**真 PTY**（[PtyTerminalView] → termux TerminalView/TerminalSession），
+ * 不再是 `StringBuilder + Text` 的伪终端。
+ *
+ * 与旧实现的对应关系（改的时候别丢东西）：
+ * - 伪终端渲染（StringBuilder / Text / ScrollState / 隐藏 BasicTextField / `0 1 y n` 快捷键）
+ *   → 全部删除，键盘输入由 TerminalView 自己的 InputConnection 直接写进 PTY。
+ * - 命令注入（`cd`、脚本执行）→ 改成 PTY 就绪后 `write` 进去，**脚本链一行没重写**：
+ *   [classifyPendingExecPath] / [buildRunPendingPathCommand] / 内置运行时缺失的中文提示都原样保留。
+ * - 字号/配色设置 → `TerminalView.setTextSize` + emulator 调色板（0.118.0 没有 setColor）。
+ * - 新增底部 MT 风格两行快捷键栏（[TerminalKeyBar]）。
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TerminalScreen(
@@ -316,79 +316,82 @@ fun TerminalScreen(
     val sysClipboard = remember {
         context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     }
-
-    val output = remember { StringBuilder() }
-    val scroll = rememberScrollState()
-    var outputVersion by remember { mutableStateOf(0) }
-    var input by remember { mutableStateOf("") }
-    var draftInput by remember { mutableStateOf("") }
-    var scriptExecuted by remember { mutableStateOf(false) }
-
-    val history = remember { mutableStateListOf<String>() }
-    var historyIndex by remember { mutableStateOf(-1) }
+    val pty = remember(context) { PtyTerminalHandle() }
+    val snackbar = remember { SnackbarHostState() }
+    val uiScope = rememberCoroutineScope()
 
     var showSettings by remember { mutableStateOf(false) }
-    var fontSp by remember { mutableStateOf(prefs.fontSizeSp) }
-    // P2：内置运行时缺失时，用户唯一能自救的入口就是这一行
-    val uiScope = rememberCoroutineScope()
+    var showMore by remember { mutableStateOf(false) }
+    var fullscreen by remember { mutableStateOf(false) }
+    var fontSp by remember { mutableFloatStateOf(prefs.fontSizeSp) }
+    var fgArgb by remember { mutableLongStateOf(prefs.foregroundColorArgb) }
+    var bgArgb by remember { mutableLongStateOf(prefs.backgroundColorArgb) }
+    var ctrlActive by remember { mutableStateOf(false) }
+    var altActive by remember { mutableStateOf(false) }
+
     var reextractBusy by remember { mutableStateOf(false) }
     var reextractMsg by remember { mutableStateOf("") }
-    val inputFocus = remember { FocusRequester() }
-    val keyboard = LocalSoftwareKeyboardController.current
 
     val embeddedBin = remember(context) { File(context.filesDir, "termux/usr/bin").absolutePath }
-    val embeddedPrefix = remember(context) { File(context.filesDir, "termux/usr").absolutePath }
-    val embeddedTmp = remember(context) { context.cacheDir.absolutePath }
     val cfg = LocalConfiguration.current
-    val termCols = remember(cfg) { max(40, cfg.screenWidthDp / 6).coerceAtMost(200) }
-    val termRows = remember(cfg) { max(20, cfg.screenHeightDp / 14).coerceAtMost(120) }
-    val scriptMenuMode = pendingScriptPath.isNotBlank()
+    val fallbackCols = remember(cfg) { max(40, cfg.screenWidthDp / 6).coerceAtMost(200) }
+    val fallbackRows = remember(cfg) { max(20, cfg.screenHeightDp / 14).coerceAtMost(120) }
 
-    val shell = remember(runScriptAsRoot, embeddedBin, termCols, termRows, scriptMenuMode) {
-        ShellSession(
-            useRootInteractiveShell = runScriptAsRoot,
-            pathLeading = embeddedBin,
-            embeddedPrefix = embeddedPrefix,
-            embeddedTmp = embeddedTmp,
-            termColumns = termCols,
-            termRows = termRows,
-            onOutput = { chunk ->
-                output.append(sanitizeTerminalOutputForText(chunk, keepAnsi = scriptMenuMode))
-                outputVersion++
-            },
-            onExit = { code ->
-                output.append("\n[进程结束 退出码=$code]\n")
-                outputVersion++
-            }
-        )
-    }
+    // 候选链在页面级算一次：su 方言按设备探测，失败自动回落（见 PtySession.shellCandidates）
+    val shellCandidates = remember { PtySession.shellCandidates() }
 
-    DisposableEffect(shell) {
-        onDispose { shell.destroy() }
-    }
+    val fgColor = Color(fgArgb or (0xFFL shl 24))
+    val bgColor = Color(bgArgb or (0xFFL shl 24))
+    val keyBarColor = lerp(bgColor, Color.White, 0.06f)
 
-    LaunchedEffect(shell, initialCwd, scriptExtensionEnv, pendingScriptPath, runScriptAsRoot) {
-        if (!EmbeddedTermuxEnv.isReady(context)) {
-            // 解压失败不该把终端整块打崩：原子解压已保证旧运行时还在，
-            // 真失败就由下面的执行命令回显中文提示。
-            runCatching { EmbeddedTermuxEnv.ensureExtracted(context) }
+    // emulator 就绪信号。resize 也会触发，但初始化只做一次（initOnce）。
+    var ptyReady by remember { mutableIntStateOf(0) }
+    val initOnce = remember { AtomicBoolean(false) }
+
+    DisposableEffect(pty) {
+        pty.onEmulatorReady = { ptyReady++ }
+        pty.onModifierChanged = { ctrl, alt ->
+            ctrlActive = ctrl
+            altActive = alt
         }
+        onDispose {
+            pty.onEmulatorReady = null
+            pty.onModifierChanged = null
+        }
+    }
+
+    /**
+     * PTY 就绪后的初始化：解压运行时 → 可选 root 预探 → 注入脚本命令 / cd。
+     *
+     * 必须等 emulator：`TerminalSession.write` 在 `mTerminalFileDescriptor < 0` 时是空操作，
+     * 而 fd 是在 `TerminalView.updateSize() → session.updateSize() → initializeEmulator()`
+     * 里才建的 —— 所以 onSessionReady（post 里）太早，onEmulatorSet 才是对的时机。
+     */
+    LaunchedEffect(ptyReady) {
+        if (ptyReady == 0) return@LaunchedEffect
+        if (!initOnce.compareAndSet(false, true)) return@LaunchedEffect
+
+        // 解压失败不该把终端整块打崩：原子解压已保证旧运行时还在，
+        // 真失败就由下面的执行命令回显中文提示。
+        runCatching { if (!EmbeddedTermuxEnv.isReady(context)) EmbeddedTermuxEnv.ensureExtracted(context) }
         withContext(Dispatchers.IO) {
             if (runScriptAsRoot && RootShell.isAvailable()) {
                 RootShell.suInteractiveArgv()
             }
         }
-        shell.start()
-        delay(40)
+        // 给 sh -i 一点时间把首个提示符打出来，避免注入的命令飘到 PS1 前面
+        delay(150)
+
         if (scriptExtensionEnv || runScriptAsRoot) {
-            shell.send(
-                "export PATH=/sbin:/sbin/su:/su/bin:/su/xbin:/system/sbin:/system/bin:/system/xbin:/vendor/bin:/product/bin:$" + "PATH"
+            pty.writeLine(
+                "export PATH=/sbin:/sbin/su:/su/bin:/su/xbin:/system/sbin:/system/bin:/system/xbin:/vendor/bin:/product/bin:\$PATH"
             )
+            delay(60)
         }
-        if (pendingScriptPath.isNotBlank() && !scriptExecuted) {
-            scriptExecuted = true
-            // 解析运行时 + 判类型 + 拼命令全部放 IO：
-            // 其中任何一步都可能走 su（最长十几秒），绝不能落在主线程。
+
+        if (pendingScriptPath.isNotBlank()) {
+            // 解析运行时 + 判类型 + 拼命令全部放 IO：其中任何一步都可能走 su（最长十几秒），
+            // 绝不能落在主线程。
             val runCmd = withContext(Dispatchers.IO) {
                 var bash = EmbeddedTermuxEnv.bashPath(context)
                 var busybox = EmbeddedTermuxEnv.busyboxPath(context)
@@ -407,8 +410,9 @@ fun TerminalScreen(
                     bundledBusybox = busybox,
                     embeddedUsrBin = embeddedBin,
                     runAsRoot = runScriptAsRoot,
-                    termColumns = termCols,
-                    termRows = termRows,
+                    // 用 PTY 真实行列（stty size），拿不到才退回 dp 估算
+                    termColumns = pty.session?.columns?.takeIf { it > 0 } ?: fallbackCols,
+                    termRows = pty.session?.rows?.takeIf { it > 0 } ?: fallbackRows,
                     execKind = execKind
                 )
                 com.tencent.weishi.core.common.AppLog.d(
@@ -419,227 +423,142 @@ fun TerminalScreen(
                 )
                 cmd
             }
-            shell.send(runCmd)
+            pty.writeLine(runCmd)
         } else {
-            shell.send("cd ${shellQuote(initialCwd)}")
-            shell.send("export PS1='\u0024 '")
+            pty.writeLine("cd ${shellQuote(initialCwd)}")
         }
     }
 
-    LaunchedEffect(outputVersion) {
-        delay(16)
-        scroll.scrollTo(scroll.maxValue)
+    fun copyTranscript() {
+        val text = pty.transcript()
+        if (text.isEmpty()) return
+        sysClipboard.setPrimaryClip(ClipData.newPlainText("term", text))
     }
 
-    // 输入变化时也自动滚动到底部，确保实时输入行始终可见
-    LaunchedEffect(input) {
-        delay(16)
-        scroll.scrollTo(scroll.maxValue)
-    }
-
-    fun submitCommand(raw: String) {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return
-        history.remove(trimmed)
-        history.add(trimmed)
-        if (history.size > 200) history.removeAt(0)
-        historyIndex = history.size
-        shell.send(trimmed)
-        // 不需要手动添加到输出，shell 会自己回显
-        outputVersion++
-        input = ""
-        draftInput = ""
-    }
-
-    LaunchedEffect(input) {
-        if (historyIndex >= history.size) {
-            draftInput = input
-        }
+    fun pasteIntoPty() {
+        val t = sysClipboard.primaryClip?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+        if (t.isEmpty()) return
+        // 终端里换行按回车（\r）算；LF 会被当成行编辑而不是执行
+        pty.write(t.replace("\r\n", "\r").replace('\n', '\r'))
+        pty.requestFocus()
     }
 
     Scaffold(
         modifier = Modifier
             .fillMaxSize()
             .imePadding(),
+        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(stringResource(R.string.terminal_title))
-                        Text(
-                            stringResource(R.string.terminal_subtitle_path, initialCwd),
-                            style = MaterialTheme.typography.labelSmall,
-                            maxLines = 2
-                        )
-                    }
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
-                    }
-                },
-                actions = {
-                    TextButton(onClick = {
-                        val clip = ClipData.newPlainText("term", output.toString())
-                        sysClipboard.setPrimaryClip(clip)
-                    }) {
-                        Text(stringResource(R.string.terminal_copy_out))
-                    }
-                    TextButton(onClick = {
-                        val t = sysClipboard.primaryClip?.getItemAt(0)?.coerceToText(context).toString()
-                        if (t.isNotBlank()) {
-                            input = input + t
+            if (!fullscreen) {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text(stringResource(R.string.terminal_title))
+                            Text(
+                                stringResource(R.string.terminal_subtitle_path, initialCwd),
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 2
+                            )
                         }
-                    }) {
-                        Text(stringResource(R.string.terminal_paste_clip))
-                    }
-                    TextButton(onClick = { showSettings = true }) {
-                        Text(stringResource(R.string.terminal_settings))
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
+                        }
+                    },
+                    actions = {
+                        TextButton(onClick = { copyTranscript() }) {
+                            Text(stringResource(R.string.terminal_copy_out))
+                        }
+                        TextButton(onClick = { pasteIntoPty() }) {
+                            Text(stringResource(R.string.terminal_paste_clip))
+                        }
+                        TextButton(onClick = { showSettings = true }) {
+                            Text(stringResource(R.string.terminal_settings))
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant
+                    )
                 )
-            )
+            }
         }
     ) { padding ->
         Column(
             modifier = Modifier
                 .padding(padding)
                 .fillMaxSize()
-                .background(prefs.backgroundColor())
+                .background(bgColor)
         ) {
-            Box(
+            PtyTerminalView(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth()
-                    .clickable {
-                        inputFocus.requestFocus()
-                        keyboard?.show()
-                    }
-            ) {
-                // 首屏欢迎语：纯 Compose 展示层，不写进 shell 初始化（避免再把 1/y 脏行送进 pty）
-                if (outputVersion == 0 && output.isEmpty()) {
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            text = stringResource(R.string.terminal_welcome_title),
-                            color = prefs.foregroundColor(),
-                            style = MaterialTheme.typography.titleMedium
+                    .fillMaxWidth(),
+                handle = pty,
+                shellCandidates = shellCandidates,
+                textSizeSp = fontSp.roundToIntForTextSize(),
+                foregroundArgb = fgArgb,
+                backgroundArgb = bgArgb,
+                // insets 由 Scaffold / 顶部栏处理，这里再来一次会双重留白
+                applyInsets = fullscreen,
+                onSessionFinished = { status ->
+                    uiScope.launch {
+                        val result = snackbar.showSnackbar(
+                            message = context.getString(R.string.terminal_session_exited, status),
+                            actionLabel = context.getString(R.string.terminal_session_restart),
+                            withDismissAction = true,
+                            duration = SnackbarDuration.Long,
                         )
-                        Text(
-                            text = stringResource(R.string.terminal_welcome_sub),
-                            color = prefs.foregroundColor().copy(alpha = 0.6f),
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(top = 6.dp)
-                        )
+                        if (result == SnackbarResult.ActionPerformed) pty.restart()
                     }
-                }
-                Text(
-                    text = output.toString() + if (input.isNotEmpty()) "$ $input" else "",
-                    color = prefs.foregroundColor(),
-                    fontSize = fontSp.sp,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(scroll)
-                        .padding(8.dp)
-                )
-            }
-
-            // 隐藏输入框：不可见但可聚焦，用于捕获键盘输入
-            BasicTextField(
-                value = input,
-                onValueChange = { input = it },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 1.dp)
-                    .focusRequester(inputFocus),
-                textStyle = androidx.compose.ui.text.TextStyle(
-                    color = Color.Transparent,
-                    fontSize = 1.sp
-                ),
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(
-                    onSend = {
-                        if (input.isNotBlank()) {
-                            submitCommand(input)
-                        }
-                    }
-                )
+                },
             )
+            TerminalKeyBar(
+                foreground = fgColor,
+                background = keyBarColor,
+                ctrlActive = ctrlActive,
+                altActive = altActive,
+                onKey = { seq ->
+                    pty.write(seq)
+                    // 按键栏是 Compose 控件，点完把焦点还给 TerminalView，键盘输入才能继续进 PTY
+                    pty.requestFocus()
+                },
+                onCtrlToggle = {
+                    pty.client?.toggleCtrl()
+                    ctrlActive = pty.client?.ctrlPressed ?: !ctrlActive
+                },
+                onAltToggle = {
+                    pty.client?.toggleAlt()
+                    altActive = pty.client?.altPressed ?: !altActive
+                },
+                onMore = { showMore = true },
+                onFullscreenToggle = { fullscreen = !fullscreen },
+            )
+        }
+    }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                val fg = prefs.foregroundColor()
-                val quick = listOf("0", "1", "y", "n", "Y", "N", " ")
-                quick.forEach { key ->
-                    TextButton(
-                        onClick = {
-                            shell.send(key)
-                            inputFocus.requestFocus()
-                            keyboard?.show()
-                        },
-                        modifier = Modifier.padding(horizontal = 2.dp)
-                    ) {
-                        Text(
-                            if (key == " ") stringResource(R.string.terminal_key_space) else key,
-                            color = fg,
-                            fontSize = 14.sp
-                        )
-                    }
-                }
-                TextButton(
-                    onClick = {
-                        shell.sendNewline()
-                        inputFocus.requestFocus()
-                    }
-                ) {
-                    Text(stringResource(R.string.terminal_key_enter), color = fg, fontSize = 14.sp)
-                }
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                TextButton(
-                    onClick = {
-                        if (history.isEmpty()) return@TextButton
-                        if (historyIndex >= history.size) historyIndex = history.lastIndex
-                        else historyIndex = (historyIndex - 1).coerceAtLeast(0)
-                        val s = history[historyIndex]
-                        input = s
-                    }
-                ) {
-                    Text(stringResource(R.string.terminal_hist_up))
-                }
-                TextButton(
-                    onClick = {
-                        if (history.isEmpty()) return@TextButton
-                        if (historyIndex < history.lastIndex) {
-                            historyIndex++
-                            val s = history[historyIndex]
-                            input = s
-                        } else {
-                            historyIndex = history.size
-                            input = draftInput
-                        }
-                    }
-                ) {
-                    Text(stringResource(R.string.terminal_hist_down))
-                }
+    if (showMore) {
+        ModalBottomSheet(onDismissRequest = { showMore = false }) {
+            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                TextButton(onClick = {
+                    showMore = false
+                    pasteIntoPty()
+                }) { Text(stringResource(R.string.terminal_paste_clip)) }
+                TextButton(onClick = {
+                    showMore = false
+                    copyTranscript()
+                }) { Text(stringResource(R.string.terminal_copy_out)) }
+                TextButton(onClick = {
+                    showMore = false
+                    // Ctrl-L：清屏但保留当前命令行
+                    pty.write(TermSeq.CTRL_L)
+                    pty.requestFocus()
+                }) { Text(stringResource(R.string.terminal_key_clear)) }
+                TextButton(onClick = {
+                    showMore = false
+                    showSettings = true
+                }) { Text(stringResource(R.string.terminal_settings)) }
             }
         }
     }
@@ -663,16 +582,22 @@ fun TerminalScreen(
                     Text(stringResource(R.string.terminal_colors))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = {
-                            prefs.backgroundColorArgb = 0xFF0D1117L
-                            prefs.foregroundColorArgb = 0xFF58A6FFL
+                            fgArgb = 0xFF58A6FFL
+                            bgArgb = 0xFF0D1117L
+                            prefs.foregroundColorArgb = fgArgb
+                            prefs.backgroundColorArgb = bgArgb
                         }) { Text("GitHub") }
                         TextButton(onClick = {
-                            prefs.backgroundColorArgb = 0xFF1E1E1EL
-                            prefs.foregroundColorArgb = 0xFFD4D4D4L
+                            fgArgb = 0xFFD4D4D4L
+                            bgArgb = 0xFF1E1E1EL
+                            prefs.foregroundColorArgb = fgArgb
+                            prefs.backgroundColorArgb = bgArgb
                         }) { Text("VS") }
                         TextButton(onClick = {
-                            prefs.backgroundColorArgb = 0xFF2B2B2BL
-                            prefs.foregroundColorArgb = 0xFF4EC9B0L
+                            fgArgb = 0xFF4EC9B0L
+                            bgArgb = 0xFF2B2B2BL
+                            prefs.foregroundColorArgb = fgArgb
+                            prefs.backgroundColorArgb = bgArgb
                         }) { Text("MT") }
                     }
                     Text(
@@ -690,7 +615,7 @@ fun TerminalScreen(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                         TextButton(
                             enabled = !reextractBusy,
                             onClick = {
@@ -741,3 +666,6 @@ fun TerminalScreen(
         )
     }
 }
+
+/** 8–24sp 直接取整进位（12.7sp → 13sp），避免四舍五入把 12.sp 的默认字号压回 12 以下的观感。 */
+private fun Float.roundToIntForTextSize(): Int = kotlin.math.round(this).toInt().coerceIn(8, 24)

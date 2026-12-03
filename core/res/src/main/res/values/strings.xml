@@ -45,6 +45,10 @@
     <string name="terminal_hist_down">下一条</string>
     <string name="terminal_key_space">空格</string>
     <string name="terminal_key_enter">回车</string>
+    <string name="terminal_key_clear">清屏</string>
+    <!-- P4 真 PTY：会话退出提示（%1$d = exit status） -->
+    <string name="terminal_session_exited">会话已结束（退出码 %1$d）</string>
+    <string name="terminal_session_restart">重启</string>
     <string name="terminal_font_size">字体大小</string>
     <string name="terminal_colors">配色预设</string>
     <string name="terminal_note_colors">配色在关闭对话框后立即生效。</string>

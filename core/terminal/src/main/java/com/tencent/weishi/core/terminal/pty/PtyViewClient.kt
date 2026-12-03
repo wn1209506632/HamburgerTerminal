@@ -51,6 +51,25 @@ class PtyViewClient(
     var shiftPressed: Boolean = false
     var fnPressed: Boolean = false
 
+    /** 修饰键状态变化（键栏高亮用；一次性修饰被消耗后也会回调）。 */
+    var onModifierChanged: (() -> Unit)? = null
+
+    fun setCtrl(pressed: Boolean) {
+        if (ctrlPressed == pressed) return
+        ctrlPressed = pressed
+        onModifierChanged?.invoke()
+    }
+
+    fun setAlt(pressed: Boolean) {
+        if (altPressed == pressed) return
+        altPressed = pressed
+        onModifierChanged?.invoke()
+    }
+
+    fun toggleCtrl() = setCtrl(!ctrlPressed)
+
+    fun toggleAlt() = setAlt(!altPressed)
+
     /** 返回键是否映射为 ESC。默认 false：先保证系统返回能退出页面，等接了导航再按需打开。 */
     var backButtonAsEscape: Boolean = false
 
@@ -112,8 +131,20 @@ class PtyViewClient(
     /**
      * 返回 false 是关键：TerminalView 会在 `inputCodePoint()` 里做 Ctrl 转换
      * （a-z → 0x01-0x1A）、Alt 前缀 ESC、以及 `writeCodePoint()`。
+     *
+     * 一次性修饰键在这里收尾：`inputCodePoint()` 是**先**用 `readControlKey()` 算好本次
+     * `controlDown`，**再**调本方法的（见 TerminalView.inputCodePoint），所以此刻清位只影响
+     * 下一次按键 —— 正是键栏「按一下 Ctrl，下一个字母带修饰」的语义。
      */
-    override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession?): Boolean = false
+    override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession?): Boolean {
+        if (ctrlPressed || altPressed || shiftPressed) {
+            ctrlPressed = false
+            altPressed = false
+            shiftPressed = false
+            onModifierChanged?.invoke()
+        }
+        return false
+    }
 
     // ---------------------------------------------------------------- 修饰键状态
 
