@@ -49,16 +49,47 @@ QQ 交流群：[1072179103](https://qun.qq.com/universal-share/share?ac=1&authKe
 
 ## 构建
 
+环境：JDK 17 + Android SDK（platform 36 / build-tools 36 / CMake 3.22.1 / **NDK 29.0.14206865**，用 SDK Manager 装即可，工程内不再写死 NDK 路径）。
+
 ```bash
 # 克隆仓库
 git clone https://github.com/wn1209506632/HamburgerTerminal.git
+cd HamburgerTerminal
 
-# 构建 Release
+# 配置 SDK：二选一
+#   1) 复制 local.properties.example 为 local.properties，改 sdk.dir
+#   2) 或设置环境变量 ANDROID_HOME
+cp local.properties.example local.properties
+
+# 构建 Debug（无需任何密钥）
+./gradlew assembleDebug
+
+# 构建 Release（需要签名，见下）
 ./gradlew assembleRelease
 
 # 产物位置
+# app/build/outputs/apk/debug/app-debug.apk
 # app/build/outputs/apk/release/app-release.apk
 ```
+
+**Release 签名**：口令不写在 `build.gradle` 里。在 `local.properties`（已 gitignore，绝不入库）填写：
+
+```properties
+release.storeFile=release.keystore
+release.storePassword=你的store口令
+release.keyAlias=你的key别名
+release.keyPassword=你的key口令
+```
+
+四项缺失时构建不会失败，只会打一条 `[signing]` warning 并产出**未签名** APK；`assembleDebug` 完全不受影响。
+
+**内置 bash / busybox**：`app/src/main/assets/embedded_termux/arm64-v8a/usr/bin/` 下的 bash 与 busybox 已随仓库入库（约 4 MB），构建**不需要联网**。`preBuild` 会自动跑 `verifyEmbeddedAssets` 校验这两个文件存在且大于 4096 字节，缺了直接构建失败，避免打出没有 shell 的 APK。需要重新拉取时：
+
+```bash
+./gradlew downloadEmbeddedTermuxAssets -PdownloadEmbeddedTermux
+```
+
+（仅 arm64-v8a 入库；其他 ABI 需再加 `-PallEmbeddedAbis`，且不会被 git 跟踪。）
 
 ## 技术栈
 
