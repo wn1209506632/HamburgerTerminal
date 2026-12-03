@@ -1,3 +1,6 @@
 /build
-# 构建时下载的内置 bash / busybox（见 downloadEmbeddedTermuxAssets）
-src/main/assets/embedded_termux/
+# 内置 termux 运行时 arm64 的 bash/busybox 已入库，新 clone 开箱可用（约 4MB）
+# 其它 ABI 只在显式 -PdownloadEmbeddedTermux -PallEmbeddedAbis 时下载，不入库
+src/main/assets/embedded_termux/armeabi-v7a/
+src/main/assets/embedded_termux/x86/
+src/main/assets/embedded_termux/x86_64/

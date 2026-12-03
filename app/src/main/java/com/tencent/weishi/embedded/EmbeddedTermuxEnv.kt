@@ -1,7 +1,6 @@
 package com.tencent.weishi.embedded
 
 import android.content.Context
-import android.os.Build
 import com.tencent.weishi.root.RootShell
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -14,7 +13,8 @@ import java.nio.file.Files
  * 应用内置「类 Termux」最小运行时：GNU bash + busybox-ndk（文件名必须为 **busybox** 才能多 applet 调用）。
  * 从 [assets]/embedded_termux 解压到 [Context.getFilesDir]/termux/，不依赖用户安装 Termux。
  *
- * 二进制在构建时由 Gradle 拉取（GPL：bash / busybox 等，分发须遵守许可证）。
+ * 二进制已随仓库入库（arm64-v8a，GPL：bash / busybox 等，分发须遵守许可证），
+ * 构建不再联网下载；仅 -PdownloadEmbeddedTermux 时才重新拉取。
  */
 object EmbeddedTermuxEnv {
 
@@ -22,7 +22,7 @@ object EmbeddedTermuxEnv {
     private val lock = Any()
 
     /** 与 assets 中 VERSION 及解压标记一致；变更资源时递增。 */
-    const val BUNDLE_VERSION: String = "4"
+    const val BUNDLE_VERSION: String = "5"
 
     fun rootDir(context: Context): File = File(context.filesDir, "termux")
 
@@ -92,14 +92,9 @@ object EmbeddedTermuxEnv {
     }
 
     private fun pickAbiFolder(): String {
-        for (abi in Build.SUPPORTED_ABIS) {
-            when (abi) {
-                "arm64-v8a" -> return "arm64-v8a"
-                "armeabi-v7a" -> return "armeabi-v7a"
-                "x86_64" -> return "x86_64"
-                "x86", "i686" -> return "x86"
-            }
-        }
+        // 仓库只入库 arm64-v8a 一套 bash/busybox（app/build.gradle 的 abiFilters 也只打 arm64-v8a），
+        // 其它 ABI 需先 -PallEmbeddedAbis -PdownloadEmbeddedTermux 自行拉取，故固定返回 arm64-v8a，
+        // 免得 Build.SUPPORTED_ABIS 指向不存在的 asset 目录后一路抛 IOException。
         return "arm64-v8a"
     }
 

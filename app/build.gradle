@@ -127,11 +127,11 @@ dependencies {
 // 内置「类 Termux」最小运行时：assets/embedded_termux → 安装后解压到 files/termux/
 // bash: Zackptg5/Cross-Compiled-Binaries-Android（GPL）
 // usr/bin/busybox：Magisk busybox-ndk（GPL v2），须以 busybox 文件名调用多 applet（不可误命名为 toybox）
-// 变更资源时须同步 EmbeddedTermuxEnv.BUNDLE_VERSION 与下方 embeddedAssetVersion
-def embeddedAssetVersion = '4'
+// arm64 的 bash/busybox 已入库，构建不再联网；变更资源时须同步 EmbeddedTermuxEnv.BUNDLE_VERSION 与下方 embeddedAssetVersion
+def embeddedAssetVersion = '5'
 def bashRemoteBase = 'https://raw.githubusercontent.com/Zackptg5/Cross-Compiled-Binaries-Android/master/bash/'
 def busyboxRemoteBase = 'https://raw.githubusercontent.com/Magisk-Modules-Repo/busybox-ndk/master/'
-// 默认仅 arm64，避免 APK 内重复四套 bash/busybox；全 ABI：./gradlew -PallEmbeddedAbis assembleRelease
+// 默认仅 arm64，避免 APK 内重复四套 bash/busybox；全 ABI：-PallEmbeddedAbis
 def embeddedTargetsAll = [
     [abi: 'arm64-v8a', bashRemote: 'bash-arm64', bbRemote: 'busybox-arm64-selinux'],
     [abi: 'armeabi-v7a', bashRemote: 'bash-arm', bbRemote: 'busybox-arm-selinux'],
@@ -140,27 +140,34 @@ def embeddedTargetsAll = [
 ]
 def embeddedTargets = project.hasProperty('allEmbeddedAbis') ? embeddedTargetsAll : [embeddedTargetsAll[0]]
 
+// 资产已入库：下载任务默认不跑，只在显式 -PdownloadEmbeddedTermux 时才联网重新拉取
+def shouldDownloadEmbedded = project.hasProperty('downloadEmbeddedTermux')
+final def assetRootDir = file("${projectDir}/src/main/assets/embedded_termux")
+final def assetVersion = embeddedAssetVersion
+final def assetTargets = embeddedTargets
+final def assetBashBase = bashRemoteBase
+final def assetBbBase = busyboxRemoteBase
+
 tasks.register('downloadEmbeddedTermuxAssets') {
     group = 'build setup'
-    description = 'Downloads bash + busybox-ndk into assets/embedded_termux. Use -PskipEmbeddedTermux to skip.'
-    def outRoot = file("${projectDir}/src/main/assets/embedded_termux")
+    description = '仅在显式 -PdownloadEmbeddedTermux 时联网拉取 bash + busybox 到 assets/embedded_termux（仓库内资产已入库，默认不执行）'
     outputs.files(
-        embeddedTargets.collect { file("${outRoot}/${it.abi}/usr/bin/bash") } +
-            embeddedTargets.collect { file("${outRoot}/${it.abi}/usr/bin/busybox") } +
-            [file("${outRoot}/VERSION")]
+        assetTargets.collect { new File(assetRootDir, "${it.abi}/usr/bin/bash") } +
+            assetTargets.collect { new File(assetRootDir, "${it.abi}/usr/bin/busybox") } +
+            [new File(assetRootDir, 'VERSION')]
     )
     doLast {
-        def ver = file("${outRoot}/VERSION")
-        ver.parentFile.mkdirs()
-        ver.text = embeddedAssetVersion + '\n'
-        embeddedTargets.each { t ->
-            def bashOut = file("${outRoot}/${t.abi}/usr/bin/bash")
-            def bbOut = file("${outRoot}/${t.abi}/usr/bin/busybox")
-            bashOut.parentFile.mkdirs()
-            java.net.URI.create(bashRemoteBase + t.bashRemote).toURL().openStream().withCloseable { ins ->
+        def ver = new File(assetRootDir, 'VERSION')
+        ver.parentFile?.mkdirs()
+        ver.text = assetVersion + '\n'
+        assetTargets.each { t ->
+            def bashOut = new File(assetRootDir, "${t.abi}/usr/bin/bash")
+            def bbOut = new File(assetRootDir, "${t.abi}/usr/bin/busybox")
+            bashOut.parentFile?.mkdirs()
+            java.net.URI.create(assetBashBase + t.bashRemote).toURL().openStream().withCloseable { ins ->
                 bashOut.withOutputStream { outs -> outs << ins }
             }
-            java.net.URI.create(busyboxRemoteBase + t.bbRemote).toURL().openStream().withCloseable { ins ->
+            java.net.URI.create(assetBbBase + t.bbRemote).toURL().openStream().withCloseable { ins ->
                 bbOut.withOutputStream { outs -> outs << ins }
             }
             if (bashOut.length() < 4096L) {
@@ -173,13 +180,38 @@ tasks.register('downloadEmbeddedTermuxAssets') {
     }
 }
 
-afterEvaluate {
-    if (!project.hasProperty('skipEmbeddedTermux')) {
-        tasks.named('preBuild').configure { dependsOn('downloadEmbeddedTermuxAssets') }
+// 入库资产的完整性闸门：bash / busybox 必须在且大于 4096 字节，否则直接失败，
+// 避免打出「APK 里没有 shell」却一路绿灯的包（挂到 preBuild）。
+tasks.register('verifyEmbeddedAssets') {
+    group = 'verification'
+    description = '校验 assets/embedded_termux/arm64-v8a/usr/bin 下 bash、busybox 存在且大于 4096 字节'
+    doLast {
+        def binDir = new File(assetRootDir, 'arm64-v8a/usr/bin')
+        def problems = []
+        ['bash', 'busybox'].each { name ->
+            def f = new File(binDir, name)
+            if (!f.isFile()) {
+                problems << "${name} 不存在".toString()
+            } else if (f.length() <= 4096L) {
+                problems << "${name} 只有 ${f.length()} 字节".toString()
+            } else {
+                logger.lifecycle("[embedded] ${name} OK ${f.length()} bytes")
+            }
+        }
+        if (!problems.isEmpty()) {
+            throw new GradleException(
+                "assets/embedded_termux/arm64-v8a/usr/bin 资产不完整：${problems.join('; ')}。" +
+                    ' 若为新 clone 或资产被清理，请执行 ./gradlew downloadEmbeddedTermuxAssets ' +
+                    '-PdownloadEmbeddedTermux 重新拉取后提交。')
+        }
     }
 }
-tasks.configureEach { task ->
-    if (task.name.contains("downloadEmbeddedTermuxAssets")) {
-        task.enabled = false
+
+afterEvaluate {
+    tasks.named('preBuild').configure {
+        dependsOn('verifyEmbeddedAssets')
+        if (shouldDownloadEmbedded) {
+            dependsOn('downloadEmbeddedTermuxAssets')
+        }
     }
 }

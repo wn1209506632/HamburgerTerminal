@@ -50,3 +50,7 @@ Thumbs.db
 
 # Google services (if applicable)
 google-services.json
+
+# 例外：内置 termux 运行时的 usr/bin/ —— 要入库的 bash / busybox 不能被上面的 bin/ 规则吃掉
+!/app/src/main/assets/embedded_termux/arm64-v8a/usr/bin/
+
