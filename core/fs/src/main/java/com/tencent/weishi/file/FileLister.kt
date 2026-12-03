@@ -5,6 +5,8 @@ import com.tencent.weishi.core.prefs.AppSettings
 import com.tencent.weishi.core.root.RootShell
 import com.tencent.weishi.core.common.AppExecutors
 import com.tencent.weishi.core.common.AppLog
+import com.tencent.weishi.file.search.FileQuery
+import com.tencent.weishi.file.search.filter
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -282,17 +284,17 @@ object FileLister {
         val path = dir.absolutePath
         return try {
             // 1) 优先 native C++ 扫描（最快，不触发 su 探测）
-            val nativeEntries = NativeFileScanner.scanDirectoryFiltered(
+            //    P3-B1：C++ 只做枚举 + 隐藏文件 + 排序，名称过滤统一走 Kotlin 的 FileQuery。
+            val nativeEntries = NativeFileScanner.scanDirectorySorted(
                 path = path,
                 showHidden = settings.showHidden,
-                nameFilter = settings.nameFilter.trim(),
                 sortMode = settings.sortMode,
                 sortAscending = settings.sortAscending
             )
 
             // 注意：null 与 empty 语义必须分开，不能再用 isNullOrEmpty 合并判断。
             // null  = native 扫描失败（库没加载 / opendir 失败），才需要回退 root；
-            // empty = 目录确实是空的（或全被 showHidden/nameFilter 过滤掉），属于正常结果。
+            // empty = 目录确实是空的（或全被 showHidden 过滤掉），属于正常结果。
             // 旧代码把两者混为一谈，导致打开任意空文件夹都会掉进 su 回退 → 每次都弹 root 授权。
             if (nativeEntries != null) {
                 return nativeEntries.map { e ->
@@ -384,16 +386,10 @@ object FileLister {
             filtered = filtered.filter { !it.file.name.startsWith(".") }
         }
         
-        // 名称过滤
-        val q = settings.nameFilter.trim()
-        if (q.isNotEmpty()) {
-            val lowerQ = q.lowercase()
-            val extQ = q.removePrefix(".").lowercase()
-            
-            filtered = filtered.filter { f ->
-                val name = f.file.name.lowercase()
-                name.contains(lowerQ) || f.file.extension.lowercase() == extQ
-            }
+        // 名称过滤：统一走 MT 规格查询内核（* / ? / 首尾补 * / .后缀 / ! 否定）
+        val rawQuery = settings.nameFilter.trim()
+        if (rawQuery.isNotEmpty()) {
+            filtered = filter(filtered, FileQuery.parse(rawQuery))
         }
         
         return sortListed(filtered, settings)

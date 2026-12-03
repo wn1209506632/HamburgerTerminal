@@ -10,6 +10,18 @@ class AppSettings(context: Context) {
 
     private val p = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
+    /** 会话内的名称过滤（临时，不落盘）。冷启后必须为空，列表才能保持全量。 */
+    @Volatile
+    private var sessionNameFilter: String = ""
+
+    init {
+        // P3-B1 迁移（一次性）：旧版本把搜索词持久化在 KEY_FILTER，冷启后静默裁剪整个列表，
+        // 用户看到「文件不见了」却没有任何提示。这里启动时清掉历史值；此后 nameFilter 只存内存。
+        if (p.contains(KEY_FILTER)) {
+            p.edit().remove(KEY_FILTER).apply()
+        }
+    }
+
     var showHidden: Boolean
         get() = p.getBoolean(KEY_HIDDEN, true)
         set(v) {
@@ -29,11 +41,17 @@ class AppSettings(context: Context) {
             p.edit().putBoolean(KEY_SORT_ASC, v).apply()
         }
 
-    /** 简单扩展名过滤，如 ".apk" 或 "" 表示不过滤 */
+    /**
+     * 名称过滤 —— **仅内存，不持久化**（P3-B1）。
+     *
+     * 旧实现写 SharedPreferences，导致冷启后列表被静默裁剪（用户以为文件丢了）。
+     * 现在只在当前会话内生效，进程重启即失效；搜索语义由
+     * `com.tencent.weishi.file.search.FileQuery` 统一裁决，B2 的内联搜索条会替换掉这个开关。
+     */
     var nameFilter: String
-        get() = p.getString(KEY_FILTER, "") ?: ""
+        get() = sessionNameFilter
         set(v) {
-            p.edit().putString(KEY_FILTER, v).apply()
+            sessionNameFilter = v
         }
 
     var homeLeftPath: String?

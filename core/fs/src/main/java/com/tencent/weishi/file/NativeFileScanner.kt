@@ -97,19 +97,19 @@ object NativeFileScanner : com.tencent.weishi.core.root.spi.SuPathSink {
     }
     
     /**
-     * 扫描目录（带过滤和排序）- 顶级优化版
-     * C++ 层直接完成过滤和排序，减少 Java 层开销
+     * 扫描目录并排序（只枚举 + 隐藏文件过滤 + 排序，**不做名称过滤**）。
+     *
+     * P3-B1：名称过滤规则收敛到 Kotlin 侧 `FileQuery` / `InMemoryFilter`，
+     * 这里固定给 C++ 传空串关闭它自己的过滤分支 —— 保证全局只有一套匹配规则。
      * @param path 目录路径
      * @param showHidden 是否显示隐藏文件
-     * @param nameFilter 名称过滤（空字符串表示不过滤）
      * @param sortMode 排序模式：0=名称, 1=大小, 2=时间
      * @param sortAscending 是否升序
-     * @return 已过滤和排序的文件条目数组
+     * @return 已排序的文件条目数组，失败返回 null
      */
-    fun scanDirectoryFiltered(
+    fun scanDirectorySorted(
         path: String,
         showHidden: Boolean,
-        nameFilter: String,
         sortMode: Int,
         sortAscending: Boolean
     ): Array<NativeFileEntry>? {
@@ -120,7 +120,7 @@ object NativeFileScanner : com.tencent.weishi.core.root.spi.SuPathSink {
         ensureSuInitialized()
 
         return try {
-            scanDirectoryFilteredNative(path, showHidden, nameFilter, sortMode, sortAscending)
+            scanDirectoryFilteredNative(path, showHidden, "", sortMode, sortAscending)
         } catch (e: Exception) {
             AppLog.e(TAG, "Filtered scan failed: $path", e)
             null
@@ -207,7 +207,8 @@ object NativeFileScanner : com.tencent.weishi.core.root.spi.SuPathSink {
     private external fun scanDirectoryFilteredNative(
         path: String,
         showHidden: Boolean,
-        nameFilter: String,
+        // 恒为空串：C++ 的过滤分支已停用，规则只在 Kotlin 侧（P3-B1）
+        unusedFilter: String,
         sortMode: Int,
         sortAscending: Boolean
     ): Array<NativeFileEntry>?
