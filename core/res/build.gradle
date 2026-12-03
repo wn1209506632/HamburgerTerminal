@@ -1,0 +1,21 @@
+plugins {
+    alias(libs.plugins.android.library)
+}
+
+// :core:res —— 共享资源壳（字符串 / 图标 drawable）。
+// 纯资源模块：不含 Kotlin 源码、不引 Compose，只为后续把 :app 里的
+// UI 组件整批迁到 :core:* 时提供 R.string / R.drawable 的落脚点。
+// 迁移期 :app 保留同名副本（app 侧资源合并优先），等全部引用改到
+// com.tencent.weishi.core.res.R 之后再删：app 的副本。
+android {
+    namespace = 'com.tencent.weishi.core.res'
+    compileSdk = 36
+
+    defaultConfig {
+        minSdk = 26
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+}
