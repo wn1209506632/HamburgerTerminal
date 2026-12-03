@@ -117,7 +117,8 @@ private object SwipeToSelectConfig {
 internal fun FilePane(
     paneIndex: Int,
     vm: DualPaneViewModel,
-    currentDir: File,
+    /** 本栏当前目录。只用于渲染（".." 行、空态判断）；换目录一律走 vm.navigateTo / vm.goUp */
+    dir: File,
     items: List<ListedItem>,
     listLoading: Boolean = false,
     /** 过滤后无命中时的空态提示；null 表示不显示（未过滤） */
@@ -127,7 +128,6 @@ internal fun FilePane(
     listState: LazyListState,
     paneDivider: Color,
     onActivate: () -> Unit,
-    onChangeDir: (File) -> Unit,
     onOpenFile: (File) -> Unit,
     onEditTextFile: (File) -> Unit,
     onRequestRename: (File) -> Unit,
@@ -156,8 +156,8 @@ internal fun FilePane(
     val selectedOverlay = c.hover
     val rowDivider = c.outlineVariant
 
-    val displayedItems = remember(currentDir, items) {
-        val p = currentDir.parentFile
+    val displayedItems = remember(dir, items) {
+        val p = dir.parentFile
         if (p != null && FileLister.canOpenDir(p)) {
             listOf(
                 ListedItem(
@@ -190,7 +190,7 @@ internal fun FilePane(
 
     var browseZip by remember { mutableStateOf<File?>(null) }
 
-    LaunchedEffect(currentDir.absolutePath) {
+    LaunchedEffect(dir.absolutePath) {
         browseZip = null
     }
 
@@ -250,7 +250,7 @@ internal fun FilePane(
                     zipFile = zipBrowsing,
                     paneIndex = paneIndex,
                     vm = vm,
-                    extractToDir = currentDir,
+                    extractToDir = dir,
                     paneDivider = paneDivider,
                     onDismiss = { browseZip = null },
                     onTransferred = onRefresh,
@@ -469,7 +469,8 @@ internal fun FilePane(
                                     // P0 防御：父目录占位行（".."）只负责「进入上级」，
                                     // 永远不进选择逻辑——否则批量删除/移动/压缩会作用到父目录整棵树。
                                     if (!entry.isSelectableEntry()) {
-                                        onChangeDir(entry.file)
+                                        // ".." 行 = 返回上级：落点由文件系统父目录算出，不读历史栈
+                                        vm.goUp(paneIndex)
                                     } else if (selected) {
                                         // 已选中 → 仅取消该项
                                         vm.toggleSelect(paneIndex, entry.file)
@@ -497,7 +498,7 @@ internal fun FilePane(
                                                 entry.file.extension.equals("sh", ignoreCase = true) -> {
                                                 onRequestRunScript(entry.file)
                                             }
-                                            entry.isDirectory -> onChangeDir(entry.file)
+                                            entry.isDirectory -> vm.navigateTo(paneIndex, entry.file)
                                             !entry.isDirectory &&
                                                 ArchiveUtils.isArchive(entry.file) -> {
                                                 browseZip = entry.file
@@ -562,7 +563,7 @@ internal fun FilePane(
                                         menuOpen = false
                                         // 批量复制选中的文件
                                         val otherPane = if (paneIndex == 0) 1 else 0
-                                        val dst = vm.currentDir(otherPane)
+                                        val dst = vm.dirOf(otherPane)
                                         var allSuccess = true
                                         for (file in selection) {
                                             val ok = RootAwareFileOps.copyRecursive(file, dst)
@@ -615,7 +616,7 @@ internal fun FilePane(
                                     onClick = {
                                         menuOpen = false
                                         onActivate()
-                                        if (entry.isDirectory) onChangeDir(entry.file) else onOpenFile(entry.file)
+                                        if (entry.isDirectory) vm.navigateTo(paneIndex, entry.file) else onOpenFile(entry.file)
                                     }
                                 )
                                 if (!entry.isDirectory) {
@@ -786,7 +787,7 @@ internal fun pasteTo(context: Context, vm: DualPaneViewModel, pane: Int, onDone:
         Toast.makeText(context, R.string.clipboard_empty, Toast.LENGTH_SHORT).show()
         return
     }
-    val dst = vm.currentDir(pane)
+    val dst = vm.dirOf(pane)
     val mode = FileClipboard.mode
     val files = FileClipboard.files
     var ok = true

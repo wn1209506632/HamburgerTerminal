@@ -186,10 +186,9 @@ class MainActivity : ComponentActivity() {
                     NavHost(navController = navController, startDestination = ROUTE_FILES) {
                         composable(ROUTE_FILES) {
                             BackHandler {
-                                // 处理返回键：返回上级目录
-                                val currentDir = vm.currentDir(vm.activePane)
-                                val parent = currentDir.parentFile
-                                if (parent != null && parent.canRead()) {
+                                // 处理返回键：返回上级目录。canGoUp 只判层级、不做 IO，
+                                // 原来的 parent.canRead() 在 root 目录上会误判成「没有上级」
+                                if (vm.canGoUp(vm.activePane)) {
                                     vm.goUp(vm.activePane)
                                 } else {
                                     finishAffinity()

@@ -276,7 +276,7 @@ fun DualPaneFileScreen(
     fun moveFilesToOtherPane(files: List<File>) {
         if (files.isEmpty()) return
         val pane = vm.activePane
-        val dst = vm.currentDir(if (pane == 0) 1 else 0)
+        val dst = vm.dirOf(if (pane == 0) 1 else 0)
         var allSuccess = true
         for (f in files) {
             if (!RootAwareFileOps.moveRecursive(f, dst)) allSuccess = false
@@ -340,19 +340,16 @@ fun DualPaneFileScreen(
     }
 
     // 系统返回键处理：有选中→清除选中；有上级目录→返回上一层；根目录→退出
+    // 三个动作都问 navigator 的 canXxx，不在 UI 里再判一次目录结构（否则两处判断会分叉）
     BackHandler {
         val pane = vm.activePane
         val sel = vm.selection(pane)
         if (sel.isNotEmpty()) {
             vm.clearSelection(pane)
+        } else if (vm.canGoUp(pane)) {
+            vm.goUp(pane)
         } else {
-            val cur = vm.currentDir(pane)
-            val parent = cur.parentFile
-            if (parent != null && FileLister.canOpenDir(parent)) {
-                vm.goUp(pane)
-            } else {
-                onExitApp()
-            }
+            onExitApp()
         }
     }
 
@@ -430,10 +427,8 @@ fun DualPaneFileScreen(
                     scope.launch {
                         drawerState.close()
                         val target = firstOpenableInternalDir()
-                        if (target != null) {
-                            vm.jumpTo(vm.activePane, target)
-                            refresh()
-                        } else {
+                        // navigateTo 内部判可读性并触发刷新，UI 不再补 refresh()
+                        if (target == null || !vm.navigateTo(vm.activePane, target)) {
                             Toast.makeText(
                                 context,
                                 R.string.drawer_internal_unavailable,
@@ -447,10 +442,7 @@ fun DualPaneFileScreen(
                         drawerState.close()
                         val root = File("/")
                         // FileLister.canOpenDir 内部会自动尝试 ROOT，不需要额外判断
-                        if (FileLister.canOpenDir(root)) {
-                            vm.jumpTo(vm.activePane, root)
-                            refresh()
-                        } else {
+                        if (!vm.navigateTo(vm.activePane, root)) {
                             Toast.makeText(
                                 context,
                                 "无法访问根目录",
@@ -462,7 +454,7 @@ fun DualPaneFileScreen(
                 onSetHome = {
                     scope.launch {
                         drawerState.close()
-                        val p = vm.currentDir(vm.activePane).absolutePath
+                        val p = vm.dirOf(vm.activePane).absolutePath
                         if (vm.activePane == 0) settings.homeLeftPath = p else settings.homeRightPath = p
                         Toast.makeText(context, R.string.home_set, Toast.LENGTH_SHORT).show()
                     }
@@ -473,7 +465,7 @@ fun DualPaneFileScreen(
                 },
                 onTerminal = {
                     scope.launch { drawerState.close() }
-                    onOpenTerminal(vm.currentDir(vm.activePane).absolutePath, null, true, false)
+                    onOpenTerminal(vm.dirOf(vm.activePane).absolutePath, null, true, false)
                 },
                 onStoragePermission = {
                     scope.launch { drawerState.close() }
@@ -499,10 +491,7 @@ fun DualPaneFileScreen(
                         }
                         
                         // FileLister.canOpenDir 内部会自动尝试 ROOT，不需要额外判断
-                        if (FileLister.canOpenDir(targetDir)) {
-                            vm.jumpTo(vm.activePane, targetDir)
-                            refresh()
-                        } else {
+                        if (!vm.navigateTo(vm.activePane, targetDir)) {
                             Toast.makeText(
                                 context,
                                 "无法访问目录: ${targetDir.absolutePath}",
@@ -548,14 +537,14 @@ fun DualPaneFileScreen(
                                     onClick = { dialogEditPath = true },
                                     onLongClick = {
                                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                        val clip = ClipData.newPlainText("path", vm.currentDir(vm.activePane).absolutePath)
+                                        val clip = ClipData.newPlainText("path", vm.dirOf(vm.activePane).absolutePath)
                                         clipboard.setPrimaryClip(clip)
                                         Toast.makeText(context, R.string.toast_path_copied, Toast.LENGTH_SHORT).show()
                                     }
                                 )
                         ) {
                             Text(
-                                text = vm.currentDir(vm.activePane).absolutePath,
+                                text = vm.dirOf(vm.activePane).absolutePath,
                                 color = onBar,
                                 fontSize = 13.sp,
                                 maxLines = 2,
@@ -567,25 +556,24 @@ fun DualPaneFileScreen(
                                 Icon(Icons.Default.MoreVert, contentDescription = stringResource(R.string.menu_more), tint = onBar)
                             }
                             DropdownMenu(expanded = overflowOpen, onDismissRequest = { overflowOpen = false }, modifier = Modifier.heightIn(max = 480.dp)) {
+                                // 后退 / 前进 / 返回上级：三者由 FileNavigator 分派，
+                                // 路径变更本身就会触发刷新，这里不再手动 refresh()
                                 DropdownMenuItem(text = { Text(stringResource(R.string.bar_back)) }, onClick = {
                                     overflowOpen = false
                                     vm.goBack(vm.activePane)
-                                    refresh()
                                 }, enabled = vm.canGoBack(vm.activePane))
                                 DropdownMenuItem(text = { Text(stringResource(R.string.bar_forward)) }, onClick = {
                                     overflowOpen = false
                                     vm.goForward(vm.activePane)
-                                    refresh()
                                 }, enabled = vm.canGoForward(vm.activePane))
                                 DropdownMenuItem(text = { Text(stringResource(R.string.bar_up)) }, onClick = {
                                     overflowOpen = false
                                     vm.goUp(vm.activePane)
-                                    refresh()
-                                })
+                                }, enabled = vm.canGoUp(vm.activePane))
                                 HorizontalDivider()
                                 DropdownMenuItem(text = { Text(stringResource(R.string.menu_open_terminal)) }, onClick = {
                                     overflowOpen = false
-                                    onOpenTerminal(vm.currentDir(vm.activePane).absolutePath, null, true, false)
+                                    onOpenTerminal(vm.dirOf(vm.activePane).absolutePath, null, true, false)
                                 })
                                 DropdownMenuItem(text = { Text(stringResource(R.string.menu_search_dialog)) }, onClick = {
                                     overflowOpen = false
@@ -609,13 +597,13 @@ fun DualPaneFileScreen(
                                 HorizontalDivider()
                                 DropdownMenuItem(text = { Text(stringResource(R.string.menu_add_bookmark)) }, onClick = {
                                     overflowOpen = false
-                                    settings.addBookmark(vm.currentDir(vm.activePane).absolutePath)
+                                    settings.addBookmark(vm.dirOf(vm.activePane).absolutePath)
                                     Toast.makeText(context, R.string.bookmark_added, Toast.LENGTH_SHORT).show()
                                 })
                                 DropdownMenuItem(text = { Text(stringResource(R.string.menu_set_home)) }, onClick = {
                                     overflowOpen = false
                                     val pane = vm.activePane
-                                    val path = vm.currentDir(pane).absolutePath
+                                    val path = vm.dirOf(pane).absolutePath
                                     if (pane == 0) {
                                         settings.homeLeftPath = path
                                     } else {
@@ -706,7 +694,7 @@ fun DualPaneFileScreen(
                     FilePane(
                         paneIndex = 0,
                         vm = vm,
-                        currentDir = vm.leftDir,
+                        dir = vm.leftDir,
                         items = leftShown,
                         listLoading = leftLoading,
                         emptyHint = if (vm.activePane == 0) filterEmptyHint else null,
@@ -718,7 +706,6 @@ fun DualPaneFileScreen(
                         listState = leftListState,
                         paneDivider = paneDivider,
                         onActivate = { vm.selectPane(0) },
-                        onChangeDir = { vm.navigatePane(0, it); refresh() },
                         onOpenFile = { openFileEntry(it) },
                         onEditTextFile = { inlineEditorFile = it },
                         onRequestRename = { dialogRename = it },
@@ -727,7 +714,7 @@ fun DualPaneFileScreen(
                         onCompressFiles = { compressDialogFiles = it },
                         onExtractArchive = { extractDialogFile = it },
                         onTransferToOther = { file, copy ->
-                            transferToOtherPane(file, copy, vm.currentDir(1))
+                            transferToOtherPane(file, copy, vm.dirOf(1))
                         },
                         onRequestDelete = { pendingDelete = it },
                         onRequestMove = { pendingMove = it },
@@ -738,7 +725,7 @@ fun DualPaneFileScreen(
                     FilePane(
                         paneIndex = 1,
                         vm = vm,
-                        currentDir = vm.rightDir,
+                        dir = vm.rightDir,
                         items = rightShown,
                         listLoading = rightLoading,
                         emptyHint = if (vm.activePane == 1) filterEmptyHint else null,
@@ -750,7 +737,6 @@ fun DualPaneFileScreen(
                         listState = rightListState,
                         paneDivider = paneDivider,
                         onActivate = { vm.selectPane(1) },
-                        onChangeDir = { vm.navigatePane(1, it); refresh() },
                         onOpenFile = { openFileEntry(it) },
                         onEditTextFile = { inlineEditorFile = it },
                         onRequestRename = { dialogRename = it },
@@ -759,7 +745,7 @@ fun DualPaneFileScreen(
                         onCompressFiles = { compressDialogFiles = it },
                         onExtractArchive = { extractDialogFile = it },
                         onTransferToOther = { file, copy ->
-                            transferToOtherPane(file, copy, vm.currentDir(0))
+                            transferToOtherPane(file, copy, vm.dirOf(0))
                         },
                         onRequestDelete = { pendingDelete = it },
                         onRequestMove = { pendingMove = it },
@@ -772,7 +758,7 @@ fun DualPaneFileScreen(
                     FilePane(
                         paneIndex = activePane,
                         vm = vm,
-                        currentDir = if (activePane == 0) vm.leftDir else vm.rightDir,
+                        dir = if (activePane == 0) vm.leftDir else vm.rightDir,
                         items = if (activePane == 0) leftShown else rightShown,
                         listLoading = if (activePane == 0) leftLoading else rightLoading,
                         emptyHint = filterEmptyHint,
@@ -780,7 +766,6 @@ fun DualPaneFileScreen(
                         listState = if (activePane == 0) leftListState else rightListState,
                         paneDivider = paneDivider,
                         onActivate = { vm.selectPane(activePane) },
-                        onChangeDir = { vm.navigatePane(activePane, it); refresh() },
                         onOpenFile = { openFileEntry(it) },
                         onEditTextFile = { inlineEditorFile = it },
                         onRequestRename = { dialogRename = it },
@@ -789,7 +774,7 @@ fun DualPaneFileScreen(
                         onCompressFiles = { compressDialogFiles = it },
                         onExtractArchive = { extractDialogFile = it },
                         onTransferToOther = { file, copy ->
-                            transferToOtherPane(file, copy, vm.currentDir(if (activePane == 0) 1 else 0))
+                            transferToOtherPane(file, copy, vm.dirOf(if (activePane == 0) 1 else 0))
                         },
                         onRequestDelete = { pendingDelete = it },
                         onRequestMove = { pendingMove = it },
@@ -807,10 +792,7 @@ fun DualPaneFileScreen(
                 BottomRecentBookmarksSheetContent(
                     settings = settings,
                     onOpenPath = { f ->
-                        if (FileLister.canOpenDir(f)) {
-                            vm.jumpTo(vm.activePane, f)
-                            refresh()
-                        }
+                        vm.navigateTo(vm.activePane, f)
                     },
                     onDismiss = { bottomSheetOpen = false }
                 )
@@ -830,7 +812,7 @@ fun DualPaneFileScreen(
     compressDialogFiles?.let { files ->
         CompressDialog(
             files = files,
-            targetDir = vm.currentDir(vm.activePane),
+            targetDir = vm.dirOf(vm.activePane),
             onDismiss = { compressDialogFiles = null },
             onSuccess = { refresh() },
             onRequestStorageAccess = onRequestStorageAccess
@@ -840,7 +822,7 @@ fun DualPaneFileScreen(
     extractDialogFile?.let { zipFile ->
         ExtractDialog(
             zipFile = zipFile,
-            currentDir = vm.currentDir(vm.activePane),
+            baseDir = vm.dirOf(vm.activePane),
             onDismiss = { extractDialogFile = null },
             onSuccess = { refresh() },
             onRequestStorageAccess = onRequestStorageAccess
@@ -902,12 +884,12 @@ fun DualPaneFileScreen(
     // 搜索起点固定为「按下搜索时」活动栏的目录：结果页里回看时仍显示这个路径。
     if (searchDialogOpen) {
         SearchDialog(
-            rootPath = vm.currentDir(vm.activePane).absolutePath,
+            rootPath = vm.dirOf(vm.activePane).absolutePath,
             initial = vm.searchView?.spec,
             onDismiss = { searchDialogOpen = false },
             onSearch = { spec ->
                 searchDialogOpen = false
-                vm.startSearch(vm.currentDir(vm.activePane).absolutePath, spec)
+                vm.startSearch(vm.dirOf(vm.activePane).absolutePath, spec)
                 searchSheetOpen = true
             }
         )
@@ -921,9 +903,9 @@ fun DualPaneFileScreen(
             running = searchView.running,
             scanned = searchView.scanned,
             onOpen = { result ->
+                // revealSearchResult 内部已走 navigateTo（含刷新），不再补 refresh()
                 vm.revealSearchResult(vm.activePane, result.path)
                 searchSheetOpen = false
-                refresh()
             },
             onCancel = { vm.cancelSearch() },
             onDismiss = { searchSheetOpen = false }
@@ -982,10 +964,8 @@ private fun MtBottomNavBar(
                                 text = { Text(path, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp) },
                                 onClick = {
                                     recentMenuOpen = false
-                                    val f = File(path)
-                                    if (FileLister.canOpenDir(f)) {
-                                        vm.jumpTo(vm.activePane, f)
-                                    }
+                                    // 之前这里漏了 refresh()：进目录后列表不刷新（审计 3 处之一）
+                                    vm.navigateTo(vm.activePane, File(path))
                                 }
                             )
                         }
@@ -1021,7 +1001,7 @@ private fun MtBottomNavBar(
                 onClick = {
                     val from = vm.activePane
                     val to = if (from == 0) 1 else 0
-                    vm.navigatePane(to, vm.currentDir(from))
+                    vm.navigateTo(to, vm.dirOf(from))
                 },
                 modifier = Modifier.weight(1f)
             ) {
@@ -1035,6 +1015,7 @@ private fun MtBottomNavBar(
             // 上一层
             IconButton(
                 onClick = { vm.goUp(vm.activePane) },
+                enabled = vm.canGoUp(vm.activePane),
                 modifier = Modifier.weight(1f)
             ) {
                 Icon(

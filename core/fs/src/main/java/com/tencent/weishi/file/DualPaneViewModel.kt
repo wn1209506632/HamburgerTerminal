@@ -12,6 +12,7 @@ import com.tencent.weishi.file.search.FileSearchEngine
 import com.tencent.weishi.file.search.SearchProgress
 import com.tencent.weishi.file.search.SearchResult
 import com.tencent.weishi.file.search.SearchSpec
+import com.tencent.weishi.file.nav.FileNavigator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,7 +24,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
-import java.util.ArrayDeque
 
 private const val TAG = "DualPaneViewModel"
 
@@ -165,14 +165,14 @@ class DualPaneViewModel : ViewModel() {
     fun revealSearchResult(pane: Int, path: String) {
         val file = File(path)
         val targetDir = if (file.isDirectory) file else (file.parentFile ?: return)
-        jumpTo(pane, targetDir)
+        // 先导航（含刷新），再补选中：导航会清空选中，顺序反了会把刚设的选中抹掉
+        if (!navigateTo(pane, targetDir)) return
         if (!file.isDirectory) {
             when (pane) {
                 0 -> leftSelection = setOf(file)
                 1 -> rightSelection = setOf(file)
             }
         }
-        refreshTrigger++
     }
 
     override fun onCleared() {
@@ -187,10 +187,37 @@ class DualPaneViewModel : ViewModel() {
     var rightDir by mutableStateOf(defaultRoot())
         private set
 
-    private val leftBack = ArrayDeque<File>()
-    private val leftForward = ArrayDeque<File>()
-    private val rightBack = ArrayDeque<File>()
-    private val rightForward = ArrayDeque<File>()
+    /**
+     * 路径导航管线（P3-B3）：两栏当前目录与前后历史全归它管，
+     * 这里是唯一的写入口——本类不再给任何调用方开「直接改目录」的口子。
+     *
+     * 回调里只做三件事：落 Compose 状态、清选中、`refreshTrigger++`。
+     * 「路径变了」与「列表要刷新」是同一个动作，结构上不可能再漏一处。
+     */
+    private val navigator = FileNavigator(
+        canOpen = { path -> FileLister.canOpenDir(File(path)) },
+        onPathChanged = { pane, path -> applyPath(pane, File(path)) }
+    )
+
+    init {
+        navigator.seed(0, leftDir.absolutePath)
+        navigator.seed(1, rightDir.absolutePath)
+    }
+
+    /**
+     * 导航收口后的唯一落点。
+     *
+     * 故意**不清** `FileLister` 的目录缓存：`listSortedFlow` 会先按目录 mtime 校验缓存，
+     * 没变就秒复用（后退 / 前进回大目录时不白屏重扫），变了才重扫。
+     * 在这里一刀切清缓存，等于把「后退」变成每次重新扫描。
+     */
+    private fun applyPath(pane: Int, dir: File) {
+        if (pane == 0) leftDir = dir else rightDir = dir
+        if (pane == 0) leftSelection = emptySet() else rightSelection = emptySet()
+        selectionAnchorPane = null
+        selectionAnchorIndex = null
+        refreshTrigger++
+    }
 
     private var appliedSavedHomeOnLaunch = false
 
@@ -208,28 +235,12 @@ class DualPaneViewModel : ViewModel() {
         activePane = index.coerceIn(0, 1)
     }
 
-    fun navigatePane(pane: Int, dir: File) {
-        if (!FileLister.canOpenDir(dir)) return
-        when (pane) {
-            0 -> {
-                leftForward.clear()
-                leftBack.addLast(leftDir)
-                leftDir = dir
-                leftSelection = emptySet()
-                selectionAnchorPane = null
-                selectionAnchorIndex = null
-            }
-            1 -> {
-                rightForward.clear()
-                rightBack.addLast(rightDir)
-                rightDir = dir
-                rightSelection = emptySet()
-                selectionAnchorPane = null
-                selectionAnchorIndex = null
-            }
-        }
-    }
-    
+    /**
+     * 统一跳转入口（P3-B3）：换目录 + 记历史 + 触发刷新，一次完成。
+     * 所有跳转点（行点击 / 侧拉栏 / 书签 / 搜索 / 路径栏 / 工具栏）都走这里。
+     */
+    fun navigateTo(pane: Int, dir: File): Boolean = navigator.navigateTo(pane, dir.absolutePath)
+
     /**
      * 强制跳转到目录。
      *
@@ -238,97 +249,29 @@ class DualPaneViewModel : ViewModel() {
      * 越界直接拒绝并返回 false，界面保持原目录——绝不把 root 目录树暴露给外部调用方。
      *
      * 传 null 表示应用内部跳转（用户自己点路径栏/书签），不受白名单限制。
+     *
+     * 与 [navigateTo] 的区别是**清空两栏历史**：外部 Intent 是一次重新定锚，
+     * 旧历史指向的路径对新上下文没有意义，留着只会让「后退」跳到别处。
      */
     fun forceJumpTo(pane: Int, dir: File, allowedRoots: List<File>? = null): Boolean {
         if (allowedRoots != null && !ExternalPathGuard.isAllowed(dir.absolutePath, allowedRoots)) {
             AppLog.w(TAG, "forceJumpTo rejected outside allowed roots: ${dir.absolutePath}")
             return false
         }
-        when (pane) {
-            0 -> {
-                leftDir = dir
-                leftBack.clear()
-                leftForward.clear()
-                leftSelection = emptySet()
-                selectionAnchorPane = null
-                selectionAnchorIndex = null
-            }
-            1 -> {
-                rightDir = dir
-                rightBack.clear()
-                rightForward.clear()
-                rightSelection = emptySet()
-                selectionAnchorPane = null
-                selectionAnchorIndex = null
-            }
-        }
-        refreshTrigger++
-        return true
+        return navigator.resetTo(pane, dir.absolutePath)
     }
 
-    fun goBack(pane: Int) {
-        when (pane) {
-            0 -> {
-                if (leftBack.isEmpty()) return
-                leftForward.addLast(leftDir)
-                leftDir = leftBack.removeLast()
-                leftSelection = emptySet()
-                selectionAnchorPane = null
-                selectionAnchorIndex = null
-            }
-            1 -> {
-                if (rightBack.isEmpty()) return
-                rightForward.addLast(rightDir)
-                rightDir = rightBack.removeLast()
-                rightSelection = emptySet()
-                selectionAnchorPane = null
-                selectionAnchorIndex = null
-            }
-        }
-    }
+    /** 后退：回「上一个访问过的路径」，与目录层级无关（MT §3：后退 ≠ 返回上级） */
+    fun goBack(pane: Int): Boolean = navigator.goBack(pane)
 
-    fun goForward(pane: Int) {
-        when (pane) {
-            0 -> {
-                if (leftForward.isEmpty()) return
-                leftBack.addLast(leftDir)
-                leftDir = leftForward.removeLast()
-                leftSelection = emptySet()
-                selectionAnchorPane = null
-                selectionAnchorIndex = null
-            }
-            1 -> {
-                if (rightForward.isEmpty()) return
-                rightBack.addLast(rightDir)
-                rightDir = rightForward.removeLast()
-                rightSelection = emptySet()
-                selectionAnchorPane = null
-                selectionAnchorIndex = null
-            }
-        }
-    }
+    /** 前进：后退的逆操作，只沿着后退留下的栈走 */
+    fun goForward(pane: Int): Boolean = navigator.goForward(pane)
 
-    fun jumpTo(pane: Int, dir: File) {
-        if (!FileLister.canOpenDir(dir)) return
-        when (pane) {
-            0 -> {
-                leftDir = dir
-                leftBack.clear()
-                leftForward.clear()
-                leftSelection = emptySet()
-                selectionAnchorPane = null
-                selectionAnchorIndex = null
-            }
-            1 -> {
-                rightDir = dir
-                rightBack.clear()
-                rightForward.clear()
-                rightSelection = emptySet()
-                selectionAnchorPane = null
-                selectionAnchorIndex = null
-            }
-        }
-    }
+    /** 工具栏「后退」按钮置灰用 */
+    fun canGoBack(pane: Int): Boolean = navigator.canGoBack(pane)
+
+    /** 工具栏「前进」按钮置灰用 */
+    fun canGoForward(pane: Int): Boolean = navigator.canGoForward(pane)
     
     /**
      * 标记有外部Intent，用于禁用主页设置
@@ -338,25 +281,17 @@ class DualPaneViewModel : ViewModel() {
         appliedSavedHomeOnLaunch = true // 同时标记已应用，防止后续应用
     }
 
-    fun goUp(pane: Int) {
-        val cur = currentDir(pane)
-        val parent = cur.parentFile ?: return
-        if (!FileLister.canOpenDir(parent)) return
-        navigatePane(pane, parent)
-    }
+    /**
+     * 返回上级：回文件系统父目录，**不读历史栈**（MT §3：后退 ≠ 返回上级）。
+     * 落点不可读（权限/已删除）时原地不动并返回 false。
+     */
+    fun goUp(pane: Int): Boolean = navigator.goUp(pane)
 
     fun refreshRootsIfNeeded() {
         val root = defaultRoot()
-        if (!FileLister.canOpenDir(leftDir)) {
-            leftDir = root
-            leftBack.clear()
-            leftForward.clear()
-        }
-        if (!FileLister.canOpenDir(rightDir)) {
-            rightDir = root
-            rightBack.clear()
-            rightForward.clear()
-        }
+        // 原目录已不可读（卸载/删除/掉权限）：回落到默认根，并把旧历史清掉
+        if (!FileLister.canOpenDir(leftDir)) navigator.resetTo(0, root.absolutePath)
+        if (!FileLister.canOpenDir(rightDir)) navigator.resetTo(1, root.absolutePath)
     }
 
     /**
@@ -366,12 +301,10 @@ class DualPaneViewModel : ViewModel() {
         if (appliedSavedHomeOnLaunch) return
         appliedSavedHomeOnLaunch = true
         settings.homeLeftPath?.trim()?.takeIf { it.isNotEmpty() }?.let { path ->
-            val f = File(path)
-            if (FileLister.canOpenDir(f)) jumpTo(0, f)
+            navigator.navigateTo(0, path)
         }
         settings.homeRightPath?.trim()?.takeIf { it.isNotEmpty() }?.let { path ->
-            val f = File(path)
-            if (FileLister.canOpenDir(f)) jumpTo(1, f)
+            navigator.navigateTo(1, path)
         }
     }
 
@@ -381,10 +314,7 @@ class DualPaneViewModel : ViewModel() {
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
             ?: return false
-        val f = File(path)
-        if (!FileLister.canOpenDir(f)) return false
-        jumpTo(pane, f)
-        return true
+        return navigator.navigateTo(pane, path)
     }
 
     fun toggleSelect(pane: Int, file: File) {
@@ -502,22 +432,13 @@ class DualPaneViewModel : ViewModel() {
     }
 
     fun swapPanes() {
-        val t = leftDir
-        leftDir = rightDir
-        rightDir = t
-        val eb = ArrayDeque(leftBack)
-        leftBack.clear()
-        leftBack.addAll(rightBack)
-        rightBack.clear()
-        rightBack.addAll(eb)
-        val ef = ArrayDeque(leftForward)
-        leftForward.clear()
-        leftForward.addAll(rightForward)
-        rightForward.clear()
-        rightForward.addAll(ef)
+        // 路径与两套历史一起换边：只换路径不换历史，会让「后退」跳到另一栏走过的地方
+        navigator.swapPanes()
         val es = leftSelection
         leftSelection = rightSelection
         rightSelection = es
+        selectionAnchorPane = null
+        selectionAnchorIndex = null
     }
 
     /**
@@ -528,7 +449,7 @@ class DualPaneViewModel : ViewModel() {
         val to = if (from == 0) 1 else 0
         val files = selection(from).toList()
         if (files.isEmpty()) return false
-        val dst = currentDir(to)
+        val dst = dirOf(to)
         var allSuccess = true
         for (f in files) {
             val success = if (copy) {
@@ -546,15 +467,14 @@ class DualPaneViewModel : ViewModel() {
         return allSuccess
     }
 
-    fun currentDir(pane: Int): File = if (pane == 0) leftDir else rightDir
+    /** 该栏当前目录。只读：改目录只能走 [navigateTo] / [goBack] / [goForward] / [goUp] / [forceJumpTo] */
+    fun dirOf(pane: Int): File {
+        return if (pane == 0) leftDir else rightDir
+    }
 
     fun selection(pane: Int): Set<File> = if (pane == 0) leftSelection else rightSelection
 
-    fun canGoBack(pane: Int): Boolean =
-        if (pane == 0) leftBack.isNotEmpty() else rightBack.isNotEmpty()
-
-    fun canGoForward(pane: Int): Boolean =
-        if (pane == 0) leftForward.isNotEmpty() else rightForward.isNotEmpty()
+    fun canGoUp(pane: Int): Boolean = navigator.canGoUp(pane)
 
     companion object {
         /** 每命中多少条才 publish 一次结果快照（减少重组） */

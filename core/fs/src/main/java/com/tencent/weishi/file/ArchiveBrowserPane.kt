@@ -74,7 +74,7 @@ fun ArchiveBrowserPane(
     val titleColor = c.textPrimary
     val subColor = c.textSecondary
     val otherPane = if (paneIndex == 0) 1 else 0
-    val otherDir = vm.currentDir(otherPane)
+    val otherDir = vm.dirOf(otherPane)
 
     LaunchedEffect(zipFile, currentPrefix, listReloadKey) {
         loading = true

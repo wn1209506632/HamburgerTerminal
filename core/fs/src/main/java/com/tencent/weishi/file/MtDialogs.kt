@@ -175,7 +175,7 @@ internal fun MtDialogs(
 
     dialogCreateName?.let { (pane, kind) ->
         var name by remember(pane, kind) {
-            mutableStateOf(if (kind == CreateKind.FOLDER) nameSuggest(vm.currentDir(pane)) else "新建.txt")
+            mutableStateOf(if (kind == CreateKind.FOLDER) nameSuggest(vm.dirOf(pane)) else "新建.txt")
         }
         AlertDialog(
             onDismissRequest = { setCreate(null) },
@@ -194,7 +194,7 @@ internal fun MtDialogs(
             },
             confirmButton = {
                 Button(onClick = {
-                    val parent = vm.currentDir(pane)
+                    val parent = vm.dirOf(pane)
                     when (kind) {
                         CreateKind.FOLDER -> createFolder(context, parent, name.trim()) { refresh() }
                         CreateKind.FILE -> createEmptyFile(context, parent, name.trim()) { refresh() }
@@ -252,11 +252,8 @@ internal fun MtDialogs(
                 Column(modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
                     marks.forEach { path ->
                         TextButton(onClick = {
-                            val f = File(path)
-                            if (FileLister.canOpenDir(f)) {
-                                vm.jumpTo(vm.activePane, f)
-                                refresh()
-                            }
+                            // 书签跳转统一走 navigateTo（内含可读性判断与刷新）
+                            vm.navigateTo(vm.activePane, File(path))
                             setBookmarks(false)
                         }) {
                             Text(path, color = accentCol, style = MaterialTheme.typography.bodySmall)
@@ -716,7 +713,7 @@ internal fun MtDialogs(
     
     // 路径编辑对话框
     if (dialogEditPath) {
-        var pathText by remember { mutableStateOf(vm.currentDir(vm.activePane).absolutePath) }
+        var pathText by remember { mutableStateOf(vm.dirOf(vm.activePane).absolutePath) }
         AlertDialog(
             onDismissRequest = { setEditPath(false) },
             title = { Text("编辑路径") },
@@ -733,11 +730,9 @@ internal fun MtDialogs(
                 Button(onClick = {
                     val targetPath = pathText.trim()
                     val targetFile = File(targetPath)
-                    
-                    // FileLister.canOpenDir 内部会自动尝试 ROOT，不需要额外判断
-                    if (FileLister.canOpenDir(targetFile)) {
-                        vm.jumpTo(vm.activePane, targetFile)
-                        refresh()
+
+                    // 路径栏手输跳转：navigateTo 内部判可读性并触发刷新（FileLister.canOpenDir 会自动尝试 ROOT）
+                    if (vm.navigateTo(vm.activePane, targetFile)) {
                         setEditPath(false)
                     } else {
                         Toast.makeText(context, "路径无效或无法访问", Toast.LENGTH_SHORT).show()

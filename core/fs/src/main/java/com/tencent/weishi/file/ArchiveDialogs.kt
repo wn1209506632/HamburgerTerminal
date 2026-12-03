@@ -222,7 +222,8 @@ fun CompressDialog(
 @Composable
 fun ExtractDialog(
     zipFile: File,
-    currentDir: File,
+    /** 解压目标父目录（调用方传当前栏目录） */
+    baseDir: File,
     onDismiss: () -> Unit,
     onSuccess: () -> Unit,
     onRequestStorageAccess: () -> Unit = {}
@@ -313,7 +314,7 @@ fun ExtractDialog(
                     }
                     processing = true
                     scope.launch {
-                        val targetDir = File(currentDir, targetName)
+                        val targetDir = File(baseDir, targetName)
                         try {
                             val success = ArchiveUtils.extractArchive(zipFile, targetDir)
                             processing = false
