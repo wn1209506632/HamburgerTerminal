@@ -11,10 +11,13 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -44,7 +47,6 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -54,17 +56,23 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.style.TextOverflow
 import com.tencent.weishi.core.res.R
 import com.tencent.weishi.core.root.RootShell
+import com.tencent.weishi.designsystem.RowHeight
 import com.tencent.weishi.designsystem.Space
 import com.tencent.weishi.designsystem.appColors
+import com.tencent.weishi.file.ui.SwipeSelectionState
+import com.tencent.weishi.file.ui.ellipsizeMiddleFileName
+import com.tencent.weishi.file.ui.fileRowSwipe
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
-import kotlin.math.sqrt
 
 /** 父目录占位行的展示名。 */
 internal const val PARENT_ENTRY_LABEL = ".."
+
+/** 文件名正文字号（sp）：中段省略按它换算可用宽度，改字号这里一起改。 */
+private const val NAME_FONT_SP = 15f
 
 /**
  * 过滤掉父目录占位行（".."），只留真正可参与多选的条目。
@@ -89,26 +97,8 @@ internal fun List<ListedItem>.selectableForSelection(): List<ListedItem> =
 /** 该条目是否允许参与多选与批量操作：父目录占位行永远不允许。 */
 internal fun ListedItem.isSelectableEntry(): Boolean = SelectionRules.isSelectable(this)
 
-/**
- * 左滑选中手势配置
- *
- * 阈值设计思路：
- * - [SWIPE_THRESHOLD_PX] 远大于系统 touchSlop（~8dp），防止纵向滚动时微小水平抖动误触发
- * - [ANGLE_THRESHOLD_COS] 要求手势方向与纯水平夹角 < ~25°，纵向滚动中的斜向漂移不会触发
- */
-private object SwipeToSelectConfig {
-    /** 左滑触发选中的最小水平距离 (dp) — 约为系统 touchSlop 的 4 倍 */
-    const val SWIPE_THRESHOLD_DP = 48f
-
-    /** 选中锁定偏移量 (dp) — 行左滑到此位置后保持 */
-    const val SELECTED_OFFSET_DP = 80f
-
-    /**
-     * 角度阈值的 cos 值：手势方向与纯水平方向的夹角必须小于 arccos(此值) ≈ 25°
-     * 即 |dy/dx| < tan(25°) ≈ 0.47，确保纵向滚动不被误判为左滑
-     */
-    const val ANGLE_THRESHOLD_COS = 0.906f  // cos(25°)
-}
+// 滑选手势已抽到 com.tencent.weishi.file.ui.fileRowSwipe（B6）：
+// 轴判定 / 左右双向 / 真实行索引全在那里面，本文件只负责接线与行外观。
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -139,6 +129,8 @@ internal fun FilePane(
     /** 移动（含批量）先弹确认框：这里只上报待移动列表 */
     onRequestMove: (List<File>) -> Unit = {},
     onRequestRunScript: (File) -> Unit,
+    /** 详情模式：文件名多行显示（只影响行高与换行，不影响滑选手势）。默认单行固定行高。 */
+    detailMode: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -186,10 +178,20 @@ internal fun FilePane(
         }
     }
 
+    // B6：滑选状态（每栏一个）。rowIndex → 可选项索引 的映射在这里收口，
+    // 手势层拿到的 anchor / target 永远是「可选项索引」，与 ".." 行无关。
+    val swipeState = remember(listState, selectableIndexByPath) {
+        SwipeSelectionState(listState) { rowIndex ->
+            displayedItems.getOrNull(rowIndex)?.let { selectableIndexByPath[it.file.absolutePath] }
+        }
+    }
+
     var browseZip by remember { mutableStateOf<File?>(null) }
 
     LaunchedEffect(dir.absolutePath) {
         browseZip = null
+        // 换目录时手势锚点必须丢弃，否则上一目录的区间会套到新目录的同名行上
+        swipeState.reset()
     }
 
     val paneBackdrop = remember(isActive, paneCol, c.inactivePaneTint) {
@@ -278,23 +280,22 @@ internal fun FilePane(
                     )
                     
                     var menuOpen by remember(entry.file.path, entry.displayName) { mutableStateOf(false) }
-                    var isPressed by remember(entry.file.path, entry.displayName) { mutableStateOf(false) }
-                    
-                    // 按压缩放动画
+
+                    // 按压缩放动画（按压态由滑选手势的拖拽状态驱动）
                     val animatedScale by animateFloatAsState(
-                        targetValue = if (isPressed) 0.97f else 1f,
+                        targetValue = if (swipeState.draggingRow == rowIndex) 0.97f else 1f,
                         animationSpec = spring(
                             dampingRatio = Spring.DampingRatioMediumBouncy,
                             stiffness = Spring.StiffnessHigh
                         ),
                         label = "itemScale"
                     )
-                    
+
                     val selected = vm.isSelected(paneIndex, entry.file)
                     // 该行在「可选项列表」中的索引；null 表示这是 ".." 占位行（不参与多选）
                     val selectableIndex = selectableIndexByPath[entry.file.absolutePath]
                     val (painter, typeTint) = FileTypeIcon.painterFor(entry)
-                    val nameLine = entry.displayName ?: entry.file.name
+                    val rawName = entry.displayName ?: entry.file.name
                     val timeStr = FileIoUtils.formatDisplayTime(entry.modifiedMs)
                     val sizeStr = FileIoUtils.formatListSize(entry.sizeBytes, entry.isDirectory)
                     val metaLine = buildString {
@@ -309,44 +310,27 @@ internal fun FilePane(
                         }
                     }
                     
-                    // 计算背景色：按压态 > 选中态 > 透明
-                    // P2-a：选中态是实色容器（不再靠 alpha 叠加），状态语义由左侧 accent 条承担
+                    // 滑选跟手动画：位移由 SwipeSelectionState 统一持有，同一时刻只有一行在拖。
+                    // 旧实现按「左滑阈值 48dp / 角度 25°」自定义了一套判定，右滑直接不命中；
+                    // B6 之后判定全在 Modifier.fileRowSwipe 里，这里只管视觉。
+                    val dragging = swipeState.draggingRow == rowIndex
                     val backgroundColor = when {
-                        isPressed -> selectedOverlay
+                        dragging -> selectedOverlay
                         selected -> c.selectedContainer
                         else -> Color.Transparent
                     }
 
-                    // 左滑跟手动画
-                    var dragOffsetX by remember { mutableStateOf(0f) }
-                    var swipeTarget by remember { mutableStateOf(0f) }
-                    var isDragging by remember { mutableStateOf(false) }
-                    val swipeThresholdPx = with(LocalDensity.current) { SwipeToSelectConfig.SWIPE_THRESHOLD_DP.dp.toPx() }
-                    val selectedOffsetPx = with(LocalDensity.current) { SwipeToSelectConfig.SELECTED_OFFSET_DP.dp.toPx() }
-                    val fallbackRowStridePx = with(LocalDensity.current) { 60.dp.toPx() }
-
-                    // 释放后由 Compose 驱动的弹性动画
-                    val animatedSwipe by animateFloatAsState(
-                        targetValue = swipeTarget,
+                    val offsetX by animateFloatAsState(
+                        targetValue = if (dragging) swipeState.dragOffsetX else 0f,
                         animationSpec = spring(
                             dampingRatio = Spring.DampingRatioMediumBouncy,
                             stiffness = Spring.StiffnessLow
                         ),
                         label = "swipeOffset"
                     )
-                    // 拖拽时直接跟手，释放后用动画值
-                    val offsetX = if (isDragging) dragOffsetX else animatedSwipe
 
-                    // 选中指示器透明度
-                    val indicatorAlpha = remember(offsetX) {
-                        (abs(offsetX) / swipeThresholdPx).coerceIn(0f, 1f) * 0.6f
-                    }
-
-                    // 选中状态变化时强制归位（防止残留偏移）
-                    LaunchedEffect(selected) {
-                        swipeTarget = 0f
-                        dragOffsetX = 0f
-                    }
+                    // 选中指示器透明度：左右滑都亮（判据是绝对值，不分正负）
+                    val indicatorAlpha = if (abs(offsetX) > 12f) 0.6f else 0f
 
                     Box(
                         modifier = Modifier
@@ -361,12 +345,12 @@ internal fun FilePane(
                                 shape = RoundedCornerShape(8.dp)
                             )
                     ) {
-                        // 选中指示器：左滑时在右侧露出
-                        if (offsetX < -4f) {
+                        // 选中指示：左右滑都在滑动反方向的一侧露出（判据是绝对值）
+                        if (abs(offsetX) > 12f) {
                             Box(
                                 modifier = Modifier
-                                    .align(Alignment.CenterEnd)
-                                    .padding(end = 16.dp)
+                                    .align(if (offsetX < 0f) Alignment.CenterEnd else Alignment.CenterStart)
+                                    .padding(horizontal = 16.dp)
                                     .alpha(indicatorAlpha)
                             ) {
                                 Text(
@@ -386,87 +370,23 @@ internal fun FilePane(
                                 color = backgroundColor,
                                 shape = RoundedCornerShape(8.dp)
                             )
-                            .pointerInput(paneIndex, rowIndex, selectableIndex) {
-                                val slop = viewConfiguration.touchSlop
-                                awaitEachGesture {
-                                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                    isPressed = true
-                                    isDragging = false
-                                    var committed = false
-                                    var released = false
-                                    // 锚点必须是「可选项索引」而不是 rowIndex：displayedItems
-                                    // 头部多了 ".." 占位行，两者会差一位，直接拿 rowIndex 会
-                                    // 选中相邻的错误条目。null 表示本行是 ".."，禁止滑选。
-                                    val anchorIndex = selectableIndex
-
-                                    // 估算行高（用于连续多选时计算手指所在行）
-                                    val rowStride = run {
-                                        val vis = listState.layoutInfo.visibleItemsInfo
-                                        if (vis.size >= 2) {
-                                            (vis.last().offset - vis.first().offset).toFloat() / (vis.size - 1)
-                                        } else {
-                                            fallbackRowStridePx
-                                        }
-                                    }
-
-                                    while (true) {
-                                        val event = awaitPointerEvent(pass = PointerEventPass.Initial)
-                                        val change = event.changes.firstOrNull() ?: break
-                                        if (!change.pressed) { released = true; break }
-
-                                        val dx = change.position.x - down.position.x
-                                        val dy = change.position.y - down.position.y
-                                        val absDx = abs(dx)
-                                        val absDy = abs(dy)
-                                        val distance = sqrt(dx * dx + dy * dy)
-
-                                        if (!committed && distance > slop * 2f) {
-                                            val cosAngle = if (distance > 0f) absDx / distance else 0f
-                                            if (cosAngle >= SwipeToSelectConfig.ANGLE_THRESHOLD_COS && dx < -swipeThresholdPx) {
-                                                // P0 防御：父目录占位行不参与滑选，整段手势直接作废
-                                                // （".." 的 file 指向父目录，被选中后批量删除会误删父目录）。
-                                                if (anchorIndex == null) break
-                                                committed = true
-                                                isDragging = true
-                                                onActivate()
-                                                // 普通模式 = 切换本行；连选模式 = 记起点/收区间（B5）
-                                                vm.onSwipeSelectionCommitted(
-                                                    paneIndex,
-                                                    entry.file,
-                                                    selectableItems,
-                                                    anchorIndex
-                                                )
-                                                dragOffsetX = dx
-                                                change.consume()
-                                                continue
-                                            } else if (cosAngle < SwipeToSelectConfig.ANGLE_THRESHOLD_COS && absDy > slop) {
-                                                break
-                                            }
-                                        }
-
-                                        if (committed) {
-                                            isDragging = true
-                                            dragOffsetX = dx
-                                            change.consume()
-
-                                            // ── 连续滑动多选：上下滑动选中路径范围内全部条目 ──
-                                            // 范围必须落在「可选项列表」上：列表与索引都换成过滤后的
-                                            // 版本，".." 才不会因为行号偏移被选中（P0 误删根因）。
-                                            val anchor = anchorIndex
-                                            if (anchor != null && absDy > slop && rowStride > 0f) {
-                                                val rowsMoved = (dy / rowStride).toInt()
-                                                val targetIndex = (anchor + rowsMoved)
-                                                    .coerceIn(0, selectableItems.size - 1)
-                                                // 连选第一笔不扩展区间；普通模式保持原 selectRange
-                                                vm.onSwipeSelectionDrag(paneIndex, selectableItems, anchor, targetIndex)
-                                            }
-                                        }
-                                    }
-
-                                    isPressed = false
-                                    isDragging = false
-                                    swipeTarget = 0f
+                            // B6：手势全在 Modifier 里，左右滑都命中；anchor/target 均为可选项索引
+                            .fileRowSwipe(
+                                state = swipeState,
+                                index = rowIndex,
+                                onSwipeStart = { anchor ->
+                                    onActivate()
+                                    // 普通模式 = 切换本行；连选模式 = 记起点/收区间（B5）
+                                    vm.onSwipeSelectionCommitted(
+                                        paneIndex,
+                                        entry.file,
+                                        selectableItems,
+                                        anchor
+                                    )
                                 }
+                            ) { anchor, target ->
+                                // 连选第一笔不扩展区间；普通模式保持原 selectRange
+                                vm.onSwipeSelectionDrag(paneIndex, selectableItems, anchor, target)
                             }
                             .combinedClickable(
                                 onClick = {
@@ -519,7 +439,13 @@ internal fun FilePane(
                                     if (entry.isSelectableEntry()) menuOpen = true
                                 }
                             )
-                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                            // B6：行高固定（RowHeight 令牌）。滑选区间按真实行索引算，
+                            // 行高必须可预算；要多看文件名走「详情模式」，不靠行高浮动。
+                            .then(
+                                if (detailMode) Modifier.heightIn(min = RowHeight)
+                                else Modifier.height(RowHeight)
+                            )
+                            .padding(horizontal = Space.x2),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
@@ -530,28 +456,40 @@ internal fun FilePane(
                                 .size(40.dp)
                                 .padding(end = 10.dp)
                         )
-                        Column(
+                        // 按可用宽度算省略预算：双栏窄屏也保留扩展名（尾部），
+                        // 详情模式下不省略，直接换行显示完整名。
+                        BoxWithConstraints(
                             modifier = Modifier
                                 .weight(1f)
                                 .padding(end = 4.dp)
                         ) {
-                            Text(
-                                text = nameLine,
-                                color = titleColor,
-                                fontSize = 15.sp,
-                                lineHeight = 19.sp,
-                                maxLines = 6,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Text(
-                                text = metaLine,
-                                color = fgSub,
-                                fontSize = 12.sp,
-                                lineHeight = 15.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                            val unitPx = with(LocalDensity.current) {
+                                (0.5f * NAME_FONT_SP).sp.toPx()
+                            }
+                            val nameBudget = (constraints.maxWidth / unitPx)
+                                .toInt()
+                                .coerceIn(8, 64)
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = if (detailMode) rawName else ellipsizeMiddleFileName(rawName, nameBudget),
+                                    color = titleColor,
+                                    fontSize = 15.sp,
+                                    lineHeight = 19.sp,
+                                    // 单行固定行高（默认）+ 中段省略；详情模式才放开行数
+                                    maxLines = if (detailMode) 3 else 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Text(
+                                    text = metaLine,
+                                    color = fgSub,
+                                    fontSize = 12.sp,
+                                    lineHeight = 15.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
                         }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                             // 如果有选中的文件，显示批量操作菜单

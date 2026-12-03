@@ -74,6 +74,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -149,6 +150,8 @@ fun DualPaneFileScreen(
     var dialogBookmarks by remember { mutableStateOf(false) }
     var dialogSettings by remember { mutableStateOf(false) }
     var overflowOpen by remember { mutableStateOf(false) }
+    // B6 详情模式：文件名多行显示（默认单行固定行高，保证滑选区间按真实行索引算得准）
+    var detailMode by rememberSaveable { mutableStateOf(false) }
     var bottomSheetOpen by remember { mutableStateOf(false) }
     var inlineEditorFile by remember { mutableStateOf<File?>(null) }
     var compressDialogFiles by remember { mutableStateOf<List<File>?>(null) }
@@ -672,6 +675,10 @@ fun DualPaneFileScreen(
                                     }
                                     Toast.makeText(context, R.string.home_set, Toast.LENGTH_SHORT).show()
                                 })
+                                DropdownMenuItem(text = { Text(if (detailMode) "单行文件名" else "多行文件名（详情）") }, onClick = {
+                                    overflowOpen = false
+                                    detailMode = !detailMode
+                                })
                                 DropdownMenuItem(text = { Text("全选") }, onClick = {
                                     overflowOpen = false
                                     val currentFiles = if (vm.activePane == 0) leftFiles else rightFiles
@@ -823,6 +830,7 @@ fun DualPaneFileScreen(
                         onRequestDelete = { pendingDelete = it },
                         onRequestMove = { pendingMove = it },
                         onRequestRunScript = { scriptRunDialogFile = it },
+                        detailMode = detailMode,
                         modifier = Modifier.weight(1f).fillMaxHeight()
                     )
                     Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(paneDivider))
@@ -854,6 +862,7 @@ fun DualPaneFileScreen(
                         onRequestDelete = { pendingDelete = it },
                         onRequestMove = { pendingMove = it },
                         onRequestRunScript = { scriptRunDialogFile = it },
+                        detailMode = detailMode,
                         modifier = Modifier.weight(1f).fillMaxHeight()
                     )
                 } else {
@@ -883,6 +892,7 @@ fun DualPaneFileScreen(
                         onRequestDelete = { pendingDelete = it },
                         onRequestMove = { pendingMove = it },
                         onRequestRunScript = { scriptRunDialogFile = it },
+                        detailMode = detailMode,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
