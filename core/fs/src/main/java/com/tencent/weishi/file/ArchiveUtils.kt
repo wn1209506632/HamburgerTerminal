@@ -2,6 +2,7 @@ package com.tencent.weishi.file
 
 import android.os.Environment
 import com.tencent.weishi.core.root.RootShell
+import com.tencent.weishi.core.root.SelinuxGuard
 import com.tencent.weishi.core.common.AppLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -11,6 +12,7 @@ import kotlinx.coroutines.sync.withLock
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.locks.ReentrantLock
 
 /** 保留旧名，等价于 [ArchiveEntryMeta]，ArchiveBrowserPane 等 UI 无需改动字段名。 */
 typealias ZipChildEntry = ArchiveEntryMeta
@@ -447,33 +449,86 @@ object ArchiveUtils {
     // ======================== SELinux-aware root 操作 ========================
 
     /**
-     * SELinux-aware root mkdir：先尝试正常 su mkdir，失败则临时 setenforce 0 再试。
+     * 同一时刻只允许一个「临时 SELinux 宽容窗口」。
+     *
+     * 窗口是进程级全局状态（SELinux 状态全设备共享），两个解压并发时如果各自放宽/恢复，
+     * 先结束的那个会把还需要的窗口关掉。这里串行化，拿不到窗口的调用排队等待。
+     */
+    private val selinuxWindowLock = ReentrantLock()
+
+    /**
+     * 在「临时 SELinux 宽容窗口」内执行 root 命令。
+     *
+     * 安全不变量（P0-2，顺序不能改）：
+     * 1. 先读原值；**读不到 → 不放宽**，直接跑原命令（宁可失败也不把设备留在未知状态）；
+     * 2. 原值已是 Permissive → 跳过放宽，也就不需要恢复；
+     * 3. 原值不是 Enforcing/Permissive（如 Disabled）→ 不放宽；
+     * 4. 需要放宽 → 先落盘 marker → 切到 Permissive → try/finally 恢复；
+     * 5. 恢复在 Kotlin 侧 finally 执行，**不依赖 shell 串里的收尾**：
+     *    RootShell 超时会 destroyForcibly 杀 su，shell 内任何清理都不会执行。
+     */
+    private fun execSuPermissiveWindow(command: String, timeoutMs: Long): RootShell.ExecResult {
+        selinuxWindowLock.lock()
+        try {
+            val before = readSelinuxEnforceState()
+            if (before == null) {
+                AppLog.w(TAG, "permissive window: getenforce unreadable, refuse to relax")
+                return RootShell.execSu(command, timeoutMs)
+            }
+            if (before.equals("Permissive", ignoreCase = true)) {
+                AppLog.i(TAG, "permissive window: already Permissive, run without relax")
+                return RootShell.execSu(command, timeoutMs)
+            }
+            if (!before.equals("Enforcing", ignoreCase = true)) {
+                AppLog.w(TAG, "permissive window: unexpected state '$before', refuse to relax")
+                return RootShell.execSu(command, timeoutMs)
+            }
+
+            val ctx = appContext()
+            SelinuxGuard.markPending(ctx, before)
+            if (!SelinuxGuard.enterPermissive(ctx)) {
+                // 放宽失败：状态没变，restoreAndClear 会把 marker 当作「已是原值」清掉
+                runCatching { SelinuxGuard.restoreAndClear(ctx) }
+                return RootShell.execSu(command, timeoutMs)
+            }
+            return try {
+                RootShell.execSu(command, timeoutMs)
+            } finally {
+                val restored = runCatching { SelinuxGuard.restoreAndClear(ctx) }.getOrElse { false }
+                if (!restored) {
+                    AppLog.e(TAG, "permissive window: restore failed, marker kept for startup recovery")
+                }
+            }
+        } finally {
+            selinuxWindowLock.unlock()
+        }
+    }
+
+    /**
+     * SELinux-aware root mkdir：先尝试正常 su mkdir，失败再进宽容窗口重试。
      * 用于 /data/adb/ 等 SELinux 上下文受限目录。
      */
     private fun suMkdir(path: String): Boolean {
         val q = RootShell.shellSingleQuote(path)
         if (RootShell.execSu("mkdir -p $q 2>&1", 10_000L).exitCode == 0) return true
-        AppLog.w(TAG, "suMkdir: normal mkdir failed for $path, trying with setenforce 0")
-        val r = RootShell.execSu(
-            "setenforce 0 && mkdir -p $q 2>&1; rc=\$?; setenforce 1; exit \$rc", 15_000L)
-        return r.exitCode == 0
+        AppLog.w(TAG, "suMkdir: normal mkdir failed for $path, retrying in permissive window")
+        return execSuPermissiveWindow("mkdir -p $q 2>&1", 15_000L).exitCode == 0
     }
 
     /**
-     * SELinux-aware root cp：先尝试正常 su cp，失败则临时 setenforce 0 再试。
+     * SELinux-aware root cp：先尝试正常 su cp，失败再进宽容窗口重试。
      * 用于向 /data/adb/ 等 SELinux 受限目录写入文件。
      * 调用方负责拼接完整 cp 命令（含 -d -p -R 等参数）。
      */
     private fun suCopyWithSeLinuxFallback(cpCmd: String): RootShell.ExecResult {
         val r = RootShell.execSu(cpCmd, 120_000L)
         if (r.exitCode == 0) return r
-        AppLog.w(TAG, "su cp failed (exitCode=${r.exitCode}), retrying with setenforce 0")
-        val r2 = RootShell.execSu(
-            "setenforce 0 && $cpCmd; rc=\$?; setenforce 1; exit \$rc", 120_000L)
+        AppLog.w(TAG, "su cp failed (exitCode=${r.exitCode}), retrying in permissive window")
+        val r2 = execSuPermissiveWindow(cpCmd, 120_000L)
         if (r2.exitCode == 0) {
-            AppLog.i(TAG, "su cp succeeded after setenforce 0")
+            AppLog.i(TAG, "su cp succeeded in permissive window")
         } else {
-            AppLog.e(TAG, "su cp still failed after setenforce 0 (exitCode=${r2.exitCode}): ${r2.stdout}")
+            AppLog.e(TAG, "su cp still failed in permissive window (exitCode=${r2.exitCode}): ${r2.stdout}")
         }
         return r2
     }
@@ -486,31 +541,16 @@ object ArchiveUtils {
 
     /**
      * 读取当前 SELinux 强制状态（"Enforcing" / "Permissive"）；取不到返回 null。
-     * 仅供 Tier3 前后对照使用，不能拿来做业务判断。
+     * 只服务 [execSuPermissiveWindow] 的前置判断：null 时绝不放宽。
      */
     private fun readSelinuxEnforceState(): String? {
         return try {
             val r = RootShell.execSu("getenforce 2>/dev/null", 5_000L)
+            if (r.exitCode != 0) return null
             r.stdout.trim().lineSequence().firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
         } catch (_: Exception) {
             null
         }
-    }
-
-    /**
-     * 把 SELinux 状态恢复成 [before]。
-     *
-     * 为什么还要在 Kotlin 侧兜底：Tier3 的 shell 内已经有 setenforce 恢复语句，但 execSu 超时会
-     * process.destroyForcibly()，su shell 被 SIGKILL 时任何 shell 内清理都不会执行。
-     * 这里再读一次真实状态，只在「确实被改成了别的值」时才写回，避免无意义地改动用户设置。
-     */
-    private fun restoreSelinuxEnforceState(before: String?) {
-        if (before == null) return
-        val now = readSelinuxEnforceState() ?: return
-        if (now.equals(before, ignoreCase = true)) return
-        val q = RootShell.shellSingleQuote(before)
-        RootShell.execSu("setenforce $q 2>/dev/null", 5_000L)
-        AppLog.w(TAG, "SELinux enforce state restored: $now -> $before")
     }
 
     // ======================== /data/adb 四层专用解压链路 ========================
@@ -521,7 +561,7 @@ object ArchiveUtils {
      * 四层递进降级（全兼容 Magisk/KernelSU/APatch，不依赖系统预装 unzip）：
      * - Tier1：su 进程内直接调用 unzip 解压到目标（su 域权限高于 app 域）
      * - Tier2：SELinux 临时策略注入（magiskpolicy/supolicy --live）+ 重试 Tier1
-     * - Tier3：setenforce 0 临时宽容模式 + 重试 Tier1
+     * - Tier3：临时 SELinux 宽容模式（SelinuxGuard 统一管理）+ 重试 Tier1
      * - Tier4：管道流式解压（Java stdin → su 进程 unzip 从 stdin 读取写入目标）
      *
      * 核心思路：让 su 进程（而非 app 进程）执行全部写入操作，
@@ -596,9 +636,9 @@ object ArchiveUtils {
 
             // 构造 unzip 命令（全量 or 指定条目）
             //
-            // 注意：本串**不允许出现 exit**。Tier3 会把它内嵌进
-            //   `setenforce 0; { 本串 }; rc=$?; setenforce 恢复; exit $rc`
-            // 内层一旦 exit，su shell 会在「恢复 SELinux」之前结束，设备就永久停在 permissive。
+            // 注意：本串**不允许出现 exit**。Tier3 会把它交给 execSuPermissiveWindow，
+            // 内层一旦 exit，su shell 会在 Kotlin 侧恢复之前结束，虽然 marker 还在、
+            // 下次启动能补恢复，但会让设备多停一段 Permissive。
             // 需要在收尾时清掉临时列表文件又要保留返回码，就用
             //   `rc=$?; rm -f $list; [ $rc -eq 0 ]`
             // 把状态收敛成 0/1 作为最后一条命令的退出码，而不是 exit。
@@ -641,34 +681,18 @@ object ArchiveUtils {
                 AppLog.w(TAG, "AdbRestricted Tier2: policy injection not available")
             }
 
-            // ═══ Tier3：setenforce 0 临时宽容 + 重试 ═══
+            // ═══ Tier3：临时 SELinux 宽容窗口 + 重试 ═══
             //
-            // 命令结构（顺序即安全性，任何一步都不能调换）：
-            //   1) orig=$(getenforce)     先记下原始状态
-            //   2) setenforce 0           临时放宽
-            //   3) { 解压命令 }            花括号包住，保证 $? 就是解压的返回码
-            //   4) rc=$?                  立刻取值（后面的恢复命令会覆盖 $?）
-            //   5) setenforce "$orig"     恢复，必须排在 exit 之前
-            //   6) exit $rc               全串唯一的 exit
-            // 旧版本把 `exit $rc` 塞在 unzip 命令尾部，exit 会直接结束 su shell，
-            // 第 5 步永远执行不到 → 设备停在 permissive（SELinux 全局被削弱）。
-            AppLog.i(TAG, "AdbRestricted Tier3: setenforce 0 + retry")
-            val enforceBefore = readSelinuxEnforceState()
-            val tier3Cmd = "orig_enforce=\$(getenforce 2>/dev/null); " +
-                "setenforce 0 2>/dev/null; " +
-                "{ $unzipCmd; }; " +
-                "rc=\$?; " +
-                "[ -n \"\$orig_enforce\" ] && setenforce \"\$orig_enforce\" 2>/dev/null; " +
-                "exit \$rc"
-            val tier3 = try {
-                RootShell.execSu(tier3Cmd, 120_000L)
-            } finally {
-                // su shell 被超时 destroyForcibly() 杀掉时，shell 内的恢复语句也不会执行，
-                // 所以这里再按真实状态核对一次（只在不一致时写回）
-                restoreSelinuxEnforceState(enforceBefore)
-            }
+            // 放宽/恢复全部交给 execSuPermissiveWindow + SelinuxGuard：
+            //   1) 读 getenforce 原值，读不到就不放宽；
+            //   2) 原值已是 Permissive 就直接跑，不动设备状态；
+            //   3) 需要放宽时先落盘 marker，再切到 Permissive；
+            //   4) 恢复在 Kotlin 侧 finally 执行——su 被超时 destroyForcibly 时 shell 内清理不会执行，
+            //      所以不能再把恢复语句写在命令串里当唯一保障。
+            AppLog.i(TAG, "AdbRestricted Tier3: permissive window + retry")
+            val tier3 = execSuPermissiveWindow(unzipCmd, 120_000L)
             if (tier3.exitCode == 0) {
-                AppLog.i(TAG, "AdbRestricted Tier3 succeeded (after setenforce 0)")
+                AppLog.i(TAG, "AdbRestricted Tier3 succeeded (in permissive window)")
                 return@withContext true
             }
             AppLog.w(TAG, "AdbRestricted Tier3 failed (exitCode=${tier3.exitCode}): ${tier3.stdout}")

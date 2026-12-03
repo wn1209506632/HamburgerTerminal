@@ -4,6 +4,7 @@ import android.app.Application
 import com.tencent.weishi.file.FileLister
 import com.tencent.weishi.core.prefs.AppSettings
 import com.tencent.weishi.core.root.RootShell
+import com.tencent.weishi.core.root.SelinuxGuard
 import com.tencent.weishi.core.root.SuResolver
 import com.tencent.weishi.core.common.AppExecutors
 import kotlinx.coroutines.CoroutineScope
@@ -20,6 +21,9 @@ class WeishiApp : Application() {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     override fun onCreate() {
+        // P0-2 启动自检：上次进程在 SELinux 宽容窗口内被杀时，这里补恢复。
+        // 只做一次 SP 读，真正的 su 恢复在独立线程里跑，不阻塞冷启动。
+        SelinuxGuard.recoverIfNeeded(this)
         super.onCreate()
         SuResolver.bind(AppSettings(this), this)
         // 后台预加载 native so 库（不阻塞主线程、不触发 su 探测）

@@ -29,6 +29,11 @@ android {
     kotlinOptions {
         jvmTarget = '11'
     }
+    // SelinuxGuard 的纯 JVM 单测会间接走到 AppLog（android.util.Log）；
+    // 不打开 returnDefaultValues 时 JVM 单测会抛 "not mocked"。
+    testOptions {
+        unitTests.returnDefaultValues = true
+    }
 }
 
 dependencies {
@@ -38,4 +43,6 @@ dependencies {
     // 用 longVersionCode，那是 API 28 的方法）。androidx.core 原本是 :app 自己带进来的，
     // 拆模块后 :core:root 必须自己声明，否则这个模块无法独立编译。
     implementation libs.androidx.core.ktx
+
+    testImplementation libs.junit
 }
