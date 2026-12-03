@@ -73,6 +73,68 @@ private fun adjustExtension(baseName: String, format: ArchiveFormat): String {
     return "$clean.$ext"
 }
 
+/** 压缩级别显示名（B7：最好 / 更好 / 好 / 标准 / 快 / 最快 / 存储 / APK 模式）。 */
+internal fun ZipCompressLevel.labelRes(): Int = when (this) {
+    ZipCompressLevel.BEST -> R.string.compress_level_best
+    ZipCompressLevel.BETTER -> R.string.compress_level_better
+    ZipCompressLevel.GOOD -> R.string.compress_level_good
+    ZipCompressLevel.NORMAL -> R.string.compress_level_normal
+    ZipCompressLevel.FAST -> R.string.compress_level_fast
+    ZipCompressLevel.FASTEST -> R.string.compress_level_fastest
+    ZipCompressLevel.STORE -> R.string.compress_level_store
+    ZipCompressLevel.APK_AUTO -> R.string.compress_level_apk
+}
+
+/** 更新方式显示名（B7：全部替换 / 更新替换 / 全部跳过）。 */
+internal fun ZipUpdateMode.labelRes(): Int = when (this) {
+    ZipUpdateMode.REPLACE_ALL -> R.string.archive_update_replace_all
+    ZipUpdateMode.UPDATE_NEWER -> R.string.archive_update_newer
+    ZipUpdateMode.SKIP_ALL -> R.string.archive_update_skip_all
+}
+
+/** 重命名校验失败原因 → 文案。 */
+internal fun ZipRenameError.labelRes(): Int = when (this) {
+    ZipRenameError.EMPTY -> R.string.archive_rename_empty
+    ZipRenameError.TRAILING_SLASH -> R.string.archive_rename_trailing_slash
+    ZipRenameError.PARENT_REF -> R.string.archive_rename_parent_ref
+    ZipRenameError.ILLEGAL_CHAR -> R.string.archive_rename_illegal
+}
+
+/** 压缩级别下拉（压缩对话框与「添加到压缩包」共用一列）。 */
+@Composable
+internal fun CompressLevelRow(
+    selected: ZipCompressLevel,
+    enabled: Boolean,
+    onSelect: (ZipCompressLevel) -> Unit
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp)
+    ) {
+        Text(
+            text = stringResource(R.string.compress_level),
+            modifier = Modifier.padding(end = 8.dp)
+        )
+        TextButton(onClick = { menuOpen = true }, enabled = enabled) {
+            Text(stringResource(selected.labelRes()))
+        }
+        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            for (level in ZipCompressLevel.entries) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(level.labelRes())) },
+                    onClick = {
+                        menuOpen = false
+                        onSelect(level)
+                    }
+                )
+            }
+        }
+    }
+}
+
 /**
  * 压缩对话框 — 支持多格式选择。
  */
@@ -88,6 +150,7 @@ fun CompressDialog(
     val scope = rememberCoroutineScope()
     var selectedFormat by remember { mutableStateOf(ArchiveFormat.ZIP) }
     var formatMenuOpen by remember { mutableStateOf(false) }
+    var selectedLevel by remember { mutableStateOf(ZipCompressLevel.NORMAL) }
 
     val defaultName = if (files.size == 1) {
         "${files[0].nameWithoutExtension}.zip"
@@ -144,6 +207,21 @@ fun CompressDialog(
                     enabled = !processing,
                     modifier = Modifier.fillMaxWidth()
                 )
+                // 压缩级别：7 档 + APK 模式（MT §4）；TAR 家族没有级别概念，只在 ZIP 下显示
+                if (selectedFormat == ArchiveFormat.ZIP) {
+                    CompressLevelRow(
+                        selected = selectedLevel,
+                        enabled = !processing,
+                        onSelect = { selectedLevel = it }
+                    )
+                    if (selectedLevel == ZipCompressLevel.APK_AUTO) {
+                        Text(
+                            text = stringResource(R.string.compress_level_apk_hint),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
                 if (processing) {
                     LinearProgressIndicator(
                         modifier = Modifier
@@ -178,7 +256,7 @@ fun CompressDialog(
                     scope.launch {
                         val target = File(targetDir, archiveName)
                         try {
-                            val success = ArchiveUtils.compressArchive(files, target, selectedFormat)
+                            val success = ArchiveUtils.compressArchive(files, target, selectedFormat, selectedLevel)
                             processing = false
                             if (success) {
                                 Toast.makeText(context, R.string.compress_success, Toast.LENGTH_SHORT).show()

@@ -49,13 +49,15 @@ interface ArchiveOperator {
     /**
      * 创建归档（压缩）。
      * @param format 目标格式；目前纯 Java 支持 ZIP / TAR / TAR_GZ 等。
+     * @param level  ZIP 压缩级别（7 档 + APK 模式）；TAR 家族忽略该参数。
      * @return [Result.success] 成功；[Result.failure] 携带结构化异常。
      */
     suspend fun createArchive(
         targetArchive: File,
         sources: List<File>,
         format: ArchiveFormat,
-        onProgress: ((Long, Long) -> Unit)? = null
+        onProgress: ((Long, Long) -> Unit)? = null,
+        level: ZipCompressLevel = ZipCompressLevel.NORMAL
     ): Result<Unit>
 
     /**

@@ -69,6 +69,9 @@ fun ArchiveBrowserPane(
     var busy by remember { mutableStateOf(false) }
     var listReloadKey by remember { mutableIntStateOf(0) }
     var selection by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var addDialogOpen by remember { mutableStateOf(false) }
+    var renameTarget by remember { mutableStateOf<ArchiveEntryMeta?>(null) }
+    var notice by remember { mutableStateOf<String?>(null) }
 
     val c = MaterialTheme.appColors
     val titleColor = c.textPrimary
@@ -84,6 +87,7 @@ fun ArchiveBrowserPane(
 
     LaunchedEffect(currentPrefix) {
         selection = emptySet()
+        notice = null
     }
 
     fun navigateUp(): Boolean {
@@ -194,7 +198,7 @@ fun ArchiveBrowserPane(
         addAll(children)
     }
 
-    val hintText = if (selection.isNotEmpty()) {
+    val hintText = notice ?: if (selection.isNotEmpty()) {
         stringResource(R.string.archive_selection_count, selection.size)
     } else {
         stringResource(R.string.archive_long_press_hint)
@@ -240,6 +244,13 @@ fun ArchiveBrowserPane(
                 TextButton(onClick = { selection = emptySet() }) {
                     Text(stringResource(R.string.archive_clear_selection), fontSize = 12.sp)
                 }
+            }
+            // B7：往当前压缩包添加文件（来源＝另一栏当前目录）
+            TextButton(
+                onClick = { addDialogOpen = true },
+                enabled = !busy
+            ) {
+                Text(stringResource(R.string.archive_add_files))
             }
         }
         HorizontalDivider(color = paneDivider, thickness = 0.5.dp)
@@ -403,6 +414,16 @@ fun ArchiveBrowserPane(
                                             runExtractToCurrent(menuPaths)
                                         }
                                     )
+                                    // B7：ZIP 内重命名改完整内部路径（可跨目录）；仅单项操作
+                                    if (!isParent && selection.size <= 1) {
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(R.string.menu_rename_entry)) },
+                                            onClick = {
+                                                menuOpen = false
+                                                renameTarget = entry
+                                            }
+                                        )
+                                    }
                                     if (selection.isNotEmpty()) {
                                         DropdownMenuItem(
                                             text = { Text(stringResource(R.string.archive_clear_selection)) },
@@ -419,5 +440,34 @@ fun ArchiveBrowserPane(
                 }
             }
         }
+    }
+
+    if (addDialogOpen) {
+        AddToZipDialog(
+            zipFile = zipFile,
+            sourceDir = otherDir,
+            onDismiss = { addDialogOpen = false },
+            onCompleted = { stats ->
+                notice = context.getString(
+                    R.string.archive_add_result, stats.added, stats.replaced, stats.skipped
+                )
+                listReloadKey++
+                onTransferred()
+            }
+        )
+    }
+
+    renameTarget?.let { target ->
+        RenameZipEntryDialog(
+            zipFile = zipFile,
+            entry = target,
+            onDismiss = { renameTarget = null },
+            onRenamed = {
+                notice = context.getString(R.string.archive_rename_ok)
+                selection = emptySet()
+                listReloadKey++
+                onTransferred()
+            }
+        )
     }
 }

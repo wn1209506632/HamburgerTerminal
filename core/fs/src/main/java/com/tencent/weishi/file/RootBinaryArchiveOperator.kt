@@ -120,7 +120,7 @@ class RootBinaryArchiveOperator : ArchiveOperator {
 
     override suspend fun createArchive(
         targetArchive: File, sources: List<File>, format: ArchiveFormat,
-        onProgress: ((Long, Long) -> Unit)?
+        onProgress: ((Long, Long) -> Unit)?, level: ZipCompressLevel
     ): Result<Unit> = withContext(Dispatchers.IO) {
         if (!rootAvailable()) return@withContext Result.failure(
             MissingBinaryException("Root not available")

@@ -133,10 +133,10 @@ class PureJavaArchiveOperator : ArchiveOperator {
 
     override suspend fun createArchive(
         targetArchive: File, sources: List<File>, format: ArchiveFormat,
-        onProgress: ((Long, Long) -> Unit)?
+        onProgress: ((Long, Long) -> Unit)?, level: ZipCompressLevel
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val ok = when {
-            format == ArchiveFormat.ZIP -> createZip(targetArchive, sources, onProgress)
+            format == ArchiveFormat.ZIP -> createZip(targetArchive, sources, onProgress, level)
             format.isTarComposite() || format == ArchiveFormat.TAR ->
                 createTar(targetArchive, sources, format, onProgress)
             else -> return@withContext Result.failure(
@@ -306,18 +306,20 @@ class PureJavaArchiveOperator : ArchiveOperator {
     }
 
     private fun createZip(
-        target: File, sources: List<File>, onProgress: ((Long, Long) -> Unit)?
+        target: File, sources: List<File>, onProgress: ((Long, Long) -> Unit)?,
+        level: ZipCompressLevel = ZipCompressLevel.NORMAL
     ): Boolean {
         try {
             val totalSize = sources.sumOf { calcTotalSize(it) }
             var bytesDone = 0L
             ZipArchiveOutputStream(BufferedOutputStream(FileOutputStream(target))).use { zos ->
                 zos.setEncoding("UTF-8")
+                val dirs = LinkedHashSet<String>()
                 for (source in sources) {
                     if (source.isDirectory) {
-                        bytesDone = addDirToZip(source, source.name, zos, onProgress, bytesDone, totalSize)
+                        bytesDone = addDirToZip(source, source.name, zos, onProgress, bytesDone, totalSize, level, dirs)
                     } else {
-                        bytesDone = addFileToZip(source, source.name, zos, onProgress, bytesDone, totalSize)
+                        bytesDone = addFileToZip(source, source.name, zos, onProgress, bytesDone, totalSize, level, dirs)
                     }
                 }
             }
@@ -330,35 +332,338 @@ class PureJavaArchiveOperator : ArchiveOperator {
 
     private fun addDirToZip(
         dir: File, basePath: String, zos: ZipArchiveOutputStream,
-        onProgress: ((Long, Long) -> Unit)?, bytesDone: Long, totalSize: Long
+        onProgress: ((Long, Long) -> Unit)?, bytesDone: Long, totalSize: Long,
+        level: ZipCompressLevel = ZipCompressLevel.NORMAL,
+        dirs: MutableSet<String> = LinkedHashSet()
     ): Long {
         val files = dir.listFiles() ?: return bytesDone
         val dirEntry = ZipArchiveEntry("$basePath/")
         zos.putArchiveEntry(dirEntry)
         zos.closeArchiveEntry()
+        dirs.add("$basePath/")
         var bd = bytesDone
-        for (file in files) {
+        for (file in files.sortedBy { it.name }) {
             val entryPath = "$basePath/${file.name}"
             bd = if (file.isDirectory) {
-                addDirToZip(file, entryPath, zos, onProgress, bd, totalSize)
+                addDirToZip(file, entryPath, zos, onProgress, bd, totalSize, level, dirs)
             } else {
-                addFileToZip(file, entryPath, zos, onProgress, bd, totalSize)
+                addFileToZip(file, entryPath, zos, onProgress, bd, totalSize, level, dirs)
             }
         }
         return bd
     }
 
+    /**
+     * 写入单个文件条目。
+     *
+     * 压缩级别在这层落地：
+     * - STORE / APK 模式命中已压缩后缀 → method=STORED（0），size + crc 必须先备好；
+     * - 其余 → method=DEFLATED，`zos.setLevel()` 按条目设置（APK 模式逐条 0/6）。
+     */
     private fun addFileToZip(
         file: File, entryPath: String, zos: ZipArchiveOutputStream,
-        onProgress: ((Long, Long) -> Unit)?, bytesDone: Long, totalSize: Long
+        onProgress: ((Long, Long) -> Unit)?, bytesDone: Long, totalSize: Long,
+        level: ZipCompressLevel = ZipCompressLevel.NORMAL,
+        dirs: MutableSet<String> = LinkedHashSet()
     ): Long {
+        ensureParentDirs(zos, entryPath, dirs)
+        val stored = ZipEntryPolicy.isStored(level, entryPath)
         val entry = ZipArchiveEntry(file, entryPath)
+        if (stored) {
+            entry.method = ZipArchiveEntry.STORED
+            entry.size = file.length()
+            entry.compressedSize = file.length()
+            entry.crc = crc32Of(file)
+        } else {
+            entry.method = ZipArchiveEntry.DEFLATED
+            zos.setLevel(ZipEntryPolicy.deflateLevelFor(level, entryPath).coerceIn(0, 9))
+        }
         zos.putArchiveEntry(entry)
         BufferedInputStream(FileInputStream(file)).use { bis ->
             copyWithProgress(bis, zos, onProgress, bytesDone, totalSize)
         }
         zos.closeArchiveEntry()
         return bytesDone + file.length()
+    }
+
+    /** 计算文件 CRC32（STORED 条目必须在写头之前给出）。 */
+    private fun crc32Of(file: File): Long {
+        val crc = java.util.zip.CRC32()
+        BufferedInputStream(FileInputStream(file), BUF).use { ins ->
+            val buf = ByteArray(BUF)
+            var n: Int
+            while (ins.read(buf).also { n = it } != -1) {
+                crc.update(buf, 0, n)
+            }
+        }
+        return crc.value
+    }
+
+    /** 写一个目录条目（已写过的不重复写；空路径＝根目录，不写条目）。 */
+    private fun writeDirEntry(zos: ZipArchiveOutputStream, dirPath: String, dirs: MutableSet<String>) {
+        val clean = dirPath.trim('/')
+        if (clean.isEmpty()) return
+        val name = "$clean/"
+        if (!dirs.add(name)) return
+        val entry = ZipArchiveEntry(name)
+        zos.putArchiveEntry(entry)
+        zos.closeArchiveEntry()
+    }
+
+    /** 逐级补出父目录条目，`dir/file` 的 `dir/` 不存在就自动创建（MT §4）。 */
+    private fun ensureParentDirs(zos: ZipArchiveOutputStream, entryPath: String, dirs: MutableSet<String>) {
+        for (parent in ZipEntryPolicy.parentChain(entryPath)) {
+            writeDirEntry(zos, parent, dirs)
+        }
+    }
+
+    /** 收集待写入条目：目录递归展开，空目录也保留目录条目。 */
+    private fun collectIncoming(
+        sources: List<File>, basePath: String, out: MutableList<IncomingEntry>
+    ) {
+        for (source in sources) {
+            val path = if (basePath.isEmpty()) source.name else "$basePath/${source.name}"
+            val clean = ZipEntryPolicy.normalizeEntryPath(path)
+            if (clean.isEmpty()) continue
+            if (source.isDirectory) {
+                out.add(IncomingEntry("$clean/", source, true))
+                source.listFiles()?.sortedBy { it.name }?.forEach { child ->
+                    collectIncoming(listOf(child), clean, out)
+                }
+            } else {
+                out.add(IncomingEntry(clean, source, false))
+            }
+        }
+    }
+
+    private data class IncomingEntry(val path: String, val file: File, val isDirectory: Boolean)
+
+    /**
+     * 向已有 ZIP 添加 / 替换文件（MT §4「往 ZIP 里添加/替换」+ 更新方式三选一）。
+     *
+     * 规则：
+     * - [ZipUpdateMode.REPLACE_ALL]：同路径一律覆盖；
+     * - [ZipUpdateMode.UPDATE_NEWER]：源文件修改时间更晚才覆盖，旧的保留旧内容；
+     * - [ZipUpdateMode.SKIP_ALL]：同路径一律跳过（新路径仍会追加）。
+     *
+     * 实现：未变化条目走 [copyZipEntryRaw]（原始压缩流直接搬，不解压不重压），只在末尾重命名临时文件。
+     * 若没有任何条目需要写入，直接返回且**不重写 ZIP**（文件字节不变）。
+     */
+    fun addEntriesToZip(
+        archive: File, sources: List<File>, level: ZipCompressLevel,
+        updateMode: ZipUpdateMode, onProgress: ((Long, Long) -> Unit)? = null
+    ): Result<ZipAddStats> {
+        val incoming = ArrayList<IncomingEntry>()
+        try {
+            collectIncoming(sources, "", incoming)
+        } catch (e: Exception) {
+            return Result.failure(IOException("collect sources failed: ${e.message}", e))
+        }
+        if (incoming.isEmpty()) return Result.success(ZipAddStats(0, 0, 0))
+
+        val temp = File(archive.parentFile, ".${archive.name}.rebuild")
+        try {
+            val existing = LinkedHashMap<String, ZipArchiveEntry>()
+            if (archive.exists() && archive.length() > 0L) {
+                ZipFile.builder().setFile(archive).get().use { zf ->
+                    val en = zf.entries
+                    while (en.hasMoreElements()) {
+                        val e = en.nextElement()
+                        existing[e.name.replace('\\', '/')] = e
+                    }
+                }
+            }
+
+            // 决策：path → (条目, 是否写入)
+            val plan = LinkedHashMap<String, Pair<IncomingEntry, Boolean>>()
+            var skipped = 0
+            for (inc in incoming) {
+                val willWrite = if (inc.isDirectory) {
+                    // 目录条目：已存在就不重复写（否则「全部跳过」也会改包）
+                    !existing.containsKey(inc.path)
+                } else {
+                    updateMode.shouldWrite(inc.file.lastModified(), existing[inc.path]?.time)
+                }
+                plan[inc.path] = inc to willWrite
+                if (!willWrite && !inc.isDirectory) skipped++
+            }
+            val toWrite = plan.filterValues { it.second }.keys
+            if (toWrite.isEmpty()) {
+                return Result.success(ZipAddStats(0, 0, skipped))
+            }
+
+            val totalSize = incoming.filter { !it.isDirectory }.sumOf { it.file.length() }
+            var bytesDone = 0L
+            var added = 0
+            var replaced = 0
+            val writtenPaths = HashSet<String>()
+            val dirs = LinkedHashSet<String>()
+
+            ZipArchiveOutputStream(BufferedOutputStream(FileOutputStream(temp))).use { zos ->
+                zos.setEncoding("UTF-8")
+                // 1) 原条目按原顺序搬；同路径需覆盖的，在原位置写新内容
+                if (existing.isNotEmpty()) {
+                    ZipFile.builder().setFile(archive).get().use { zf ->
+                        val en = zf.entries
+                        while (en.hasMoreElements()) {
+                            val e = en.nextElement()
+                            val name = e.name.replace('\\', '/')
+                            if (e.isDirectory) {
+                                copyZipEntryRaw(zf, e, zos, name)
+                                dirs.add(name)
+                                continue
+                            }
+                            if (name in toWrite) {
+                                val inc = plan[name]!!.first
+                                writeDirEntry(zos, ZipEntryPolicy.parentOf(name), dirs)
+                                bytesDone = addFileToZip(
+                                    inc.file, name, zos, onProgress, bytesDone, totalSize, level, dirs
+                                )
+                                writtenPaths.add(name)
+                                replaced++
+                            } else {
+                                copyZipEntryRaw(zf, e, zos, name)
+                            }
+                        }
+                    }
+                }
+                // 2) 新条目：目录先补，文件追加
+                for (inc in incoming) {
+                    val decision = plan[inc.path] ?: continue
+                    if (!decision.second) continue
+                    if (inc.path in writtenPaths) continue
+                    if (inc.isDirectory) {
+                        writeDirEntry(zos, inc.path, dirs)
+                    } else {
+                        val existed = existing.containsKey(inc.path)
+                        bytesDone = addFileToZip(
+                            inc.file, inc.path, zos, onProgress, bytesDone, totalSize, level, dirs
+                        )
+                        writtenPaths.add(inc.path)
+                        if (existed) replaced++ else added++
+                    }
+                }
+            }
+
+            if (!replaceTarget(temp, archive)) {
+                return Result.failure(IOException("replace archive failed"))
+            }
+            return Result.success(ZipAddStats(added, replaced, skipped))
+        } catch (e: Exception) {
+            AppLog.e(TAG, "addEntriesToZip failed", e)
+            temp.delete()
+            return Result.failure(IOException("add entries failed: ${e.message}", e))
+        }
+    }
+
+    /**
+     * ZIP 内重命名：改的是**完整内部路径名**（MT §4）。
+     *
+     * `a.txt` → `sub/a.txt` 等于移动，`sub/` 不存在时自动补目录条目；
+     * 目录条目本身重命名时整棵子树跟着搬。
+     *
+     * @return 成功 / 失败（源不存在、目标已存在、路径非法）。
+     */
+    fun renameZipEntry(archive: File, fromPath: String, toPath: String): Result<Unit> {
+        val from = ZipEntryPolicy.normalizeEntryPath(fromPath)
+        val to = ZipEntryPolicy.normalizeEntryPath(toPath)
+        if (from.isEmpty() || to.isEmpty()) {
+            return Result.failure(IOException("empty entry path"))
+        }
+        if (!archive.exists() || !archive.canRead()) {
+            return Result.failure(IOException("archive not readable"))
+        }
+        if (from == to) return Result.success(Unit)
+
+        val temp = File(archive.parentFile, ".${archive.name}.rebuild")
+        try {
+            val names = ArrayList<String>()
+            ZipFile.builder().setFile(archive).get().use { zf ->
+                val en = zf.entries
+                while (en.hasMoreElements()) {
+                    val e = en.nextElement()
+                    names.add(e.name.replace('\\', '/'))
+                }
+            }
+
+            val mapping = LinkedHashMap<String, String>()
+            for (name in names) {
+                when {
+                    name == from || name == "$from/" ->
+                        mapping[name] = if (name.endsWith("/")) "$to/" else to
+                    name.startsWith("$from/") -> mapping[name] = to + name.removePrefix(from)
+                }
+            }
+            if (mapping.isEmpty()) {
+                return Result.failure(IOException("entry not found: $from"))
+            }
+            val untouched = names.filterTo(HashSet()) { it !in mapping }
+            for (newName in mapping.values) {
+                if (newName in untouched) {
+                    return Result.failure(IOException("target already exists: $newName"))
+                }
+            }
+
+            val dirs = LinkedHashSet<String>()
+            ZipArchiveOutputStream(BufferedOutputStream(FileOutputStream(temp))).use { zos ->
+                zos.setEncoding("UTF-8")
+                // 先占位父目录：目标路径的父链若不在搬移结果里就补出来
+                val targetDirs = HashSet<String>()
+                for (newName in mapping.values) {
+                    if (newName.endsWith("/")) targetDirs.add(newName)
+                    else targetDirs.addAll(ZipEntryPolicy.parentChain(newName).map { "$it/" })
+                }
+                val resultingDirs = names.mapNotNullTo(HashSet()) { name ->
+                    mapping[name]?.takeIf { it.endsWith("/") } ?: name.takeIf { it.endsWith("/") }
+                }
+                for (d in targetDirs) {
+                    if (d !in resultingDirs) writeDirEntry(zos, d, dirs)
+                }
+                ZipFile.builder().setFile(archive).get().use { zf ->
+                    val en = zf.entries
+                    while (en.hasMoreElements()) {
+                        val e = en.nextElement()
+                        val name = e.name.replace('\\', '/')
+                        val newName = mapping[name] ?: name
+                        if (e.isDirectory) {
+                            copyZipEntryRaw(zf, e, zos, newName)
+                            dirs.add(newName)
+                        } else {
+                            copyZipEntryRaw(zf, e, zos, newName)
+                        }
+                    }
+                }
+            }
+
+            if (!replaceTarget(temp, archive)) {
+                return Result.failure(IOException("replace archive failed"))
+            }
+            return Result.success(Unit)
+        } catch (e: Exception) {
+            AppLog.e(TAG, "renameZipEntry failed", e)
+            temp.delete()
+            return Result.failure(IOException("rename failed: ${e.message}", e))
+        }
+    }
+
+    /** 用临时文件替换目标（同目录 rename，失败退回流复制）。 */
+    private fun replaceTarget(temp: File, target: File): Boolean {
+        if (target.exists() && !target.delete()) {
+            temp.delete()
+            return false
+        }
+        if (temp.renameTo(target)) return true
+        return try {
+            FileOutputStream(target).use { out ->
+                temp.inputStream().use { it.copyTo(out) }
+            }
+            temp.delete()
+            true
+        } catch (e: Exception) {
+            AppLog.e(TAG, "replaceTarget failed", e)
+            temp.delete()
+            false
+        }
     }
 
     /**
@@ -408,14 +713,22 @@ class PureJavaArchiveOperator : ArchiveOperator {
      * 直接复制 ZIP 条目的原始压缩字节流，不解压不重压缩。
      * 这是 commons-compress 相比旧 java.util.zip 的关键性能提升。
      */
-    private fun copyZipEntryRaw(zf: ZipFile, entry: ZipArchiveEntry, zos: ZipArchiveOutputStream) {
-        val newEntry = ZipArchiveEntry(entry.name)
+    private fun copyZipEntryRaw(
+        zf: ZipFile, entry: ZipArchiveEntry, zos: ZipArchiveOutputStream,
+        newName: String = entry.name
+    ) {
+        val newEntry = ZipArchiveEntry(newName)
         newEntry.time = entry.time
         newEntry.method = entry.method
         if (entry.size >= 0) {
             newEntry.size = entry.size
             newEntry.setInternalAttributes(entry.internalAttributes)
             newEntry.setExternalAttributes(entry.externalAttributes)
+        }
+        // STORED 条目在写头之前必须有 crc，否则 commons-compress 直接抛异常
+        if (entry.method == ZipArchiveEntry.STORED && entry.crc >= 0) {
+            newEntry.crc = entry.crc
+            newEntry.compressedSize = entry.size
         }
         // 复制 extra fields
         for (extra in entry.extraFields) {

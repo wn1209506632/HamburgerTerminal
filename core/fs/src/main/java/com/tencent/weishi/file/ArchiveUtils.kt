@@ -966,20 +966,23 @@ object ArchiveUtils {
      * 路径分流：
      * - 普通目录 → 直接 Java commons-compress
      * - 受限目录 → root chmod 放开父目录 → Java 压缩写入 → 恢复权限
+     *
+     * @param level ZIP 压缩级别（7 档 + APK 模式）；TAR 家族忽略。
      */
     suspend fun compressArchive(
         sources: List<File>, targetArchive: File,
         format: ArchiveFormat = ArchiveFormat.ZIP,
+        level: ZipCompressLevel = ZipCompressLevel.NORMAL,
         onProgress: ((Long, Long) -> Unit)? = null
     ): Boolean = withContext(Dispatchers.IO) {
         if (!format.isJavaWritable()) return@withContext false
 
         if (needRootForWrite(targetArchive.absolutePath)) {
-            return@withContext stagedCompressRootChmod(sources, targetArchive, format, onProgress)
+            return@withContext stagedCompressRootChmod(sources, targetArchive, format, level, onProgress)
         }
 
         // 普通目录：直接 Java
-        val result = javaOp.createArchive(targetArchive, sources, format, onProgress)
+        val result = javaOp.createArchive(targetArchive, sources, format, onProgress, level)
         if (result.isSuccess) return@withContext true
         AppLog.w(TAG, "Java compress failed: ${result.exceptionOrNull()?.message}")
         false
@@ -990,22 +993,56 @@ object ArchiveUtils {
         compressArchive(sources, targetZip, ArchiveFormat.ZIP)
 
     /**
-     * Root 压缩链路：chmod 放开父目录 + App 进程 commons-compress 压缩写入。
+     * 向已有 ZIP 添加 / 替换文件（更新方式三选一）。
+     *
+     * 与压缩同一条 root 降级链：目标在受限目录时先 chmod 父目录，写完恢复原权限。
+     * 返回 null 表示失败；成功返回计数（added / replaced / skipped）。
      */
-    private suspend fun stagedCompressRootChmod(
-        sources: List<File>, targetArchive: File, format: ArchiveFormat,
-        onProgress: ((Long, Long) -> Unit)?
-    ): Boolean = withContext(Dispatchers.IO) {
-        val parentDir = targetArchive.parentFile
-            ?: throw IOException("Target archive has no parent directory")
+    suspend fun addFilesToZip(
+        archive: File, sources: List<File>,
+        level: ZipCompressLevel = ZipCompressLevel.NORMAL,
+        updateMode: ZipUpdateMode = ZipUpdateMode.REPLACE_ALL,
+        onProgress: ((Long, Long) -> Unit)? = null
+    ): ZipAddStats? = withContext(Dispatchers.IO) {
+        if (sources.isEmpty()) return@withContext null
+        val result = withWritableParent(archive) {
+            javaOp.addEntriesToZip(archive, sources, level, updateMode, onProgress)
+        }
+        if (result.isSuccess) return@withContext result.getOrNull()
+        AppLog.w(TAG, "addFilesToZip failed: ${result.exceptionOrNull()?.message}")
+        null
+    }
+
+    /**
+     * ZIP 内重命名（完整内部路径名，可跨目录；父目录自动创建）。
+     *
+     * @return true 成功。
+     */
+    suspend fun renameZipEntry(archive: File, fromPath: String, toPath: String): Boolean =
+        withContext(Dispatchers.IO) {
+            val result = withWritableParent(archive) {
+                javaOp.renameZipEntry(archive, fromPath, toPath)
+            }
+            if (!result.isSuccess) {
+                AppLog.w(TAG, "renameZipEntry failed: ${result.exceptionOrNull()?.message}")
+            }
+            result.isSuccess
+        }
+
+    /**
+     * 在目标文件的父目录可写窗口内执行 [block]（root 设备走 chmod 777 → 执行 → 恢复原 mode）。
+     *
+     * 只给「写归档」这类新增操作复用；原压缩/解压的既有链路由 [stagedCompressRootChmod] 负责，未改动。
+     */
+    private suspend fun <T> withWritableParent(target: File, block: suspend () -> T): T = withContext(Dispatchers.IO) {
+        if (!needRootForWrite(target.absolutePath)) return@withContext block()
+        val parentDir = target.parentFile ?: throw IOException("Target has no parent directory")
         val absPath = parentDir.absolutePath
         val lock = chmodLocks.computeIfAbsent(absPath) { Mutex() }
-
         try {
             lock.withLock {
                 var origMode: String? = null
                 var dirCreatedByUs = false
-
                 try {
                     if (!parentDir.exists()) {
                         if (!RootShell.mkdir(absPath)) {
@@ -1015,28 +1052,45 @@ object ArchiveUtils {
                     } else {
                         origMode = readDirModeAsRoot(absPath)
                     }
-
                     val q = RootShell.shellSingleQuote(absPath)
                     RootShell.execSu("chmod 777 $q 2>&1", 10_000L)
-
-                    // App 进程直接 Java 压缩
-                    val result = javaOp.createArchive(targetArchive, sources, format, onProgress)
-                    if (result.isSuccess) {
-                        AppLog.i(TAG, "Chmod compression succeeded for $absPath")
-                        return@withLock true
-                    }
-                    AppLog.w(TAG, "Chmod: Java compress failed: ${result.exceptionOrNull()?.message}")
-                    false
-                } catch (e: Exception) {
-                    AppLog.e(TAG, "Chmod compress error", e)
-                    throw if (e is RootExecuteException) e
-                    else RootExecuteException("Chmod compression failed: ${e.message}")
+                    block()
                 } finally {
                     restoreMode(absPath, origMode, dirCreatedByUs)
                 }
             }
         } finally {
             chmodLocks.remove(absPath)
+        }
+    }
+
+    /**
+     * Root 压缩链路：chmod 放开父目录 + App 进程 commons-compress 压缩写入。
+     *
+     * chmod / 恢复 / 加锁全部复用 [withWritableParent]，这里只保留「压缩 + 异常语义」。
+     */
+    private suspend fun stagedCompressRootChmod(
+        sources: List<File>, targetArchive: File, format: ArchiveFormat,
+        level: ZipCompressLevel,
+        onProgress: ((Long, Long) -> Unit)?
+    ): Boolean = withContext(Dispatchers.IO) {
+        val absPath = targetArchive.parentFile?.absolutePath ?: "?"
+        try {
+            withWritableParent(targetArchive) {
+                // App 进程直接 Java 压缩
+                val result = javaOp.createArchive(targetArchive, sources, format, onProgress, level)
+                if (result.isSuccess) {
+                    AppLog.i(TAG, "Chmod compression succeeded for $absPath")
+                    true
+                } else {
+                    AppLog.w(TAG, "Chmod: Java compress failed: ${result.exceptionOrNull()?.message}")
+                    false
+                }
+            }
+        } catch (e: Exception) {
+            AppLog.e(TAG, "Chmod compress error", e)
+            throw if (e is RootExecuteException) e
+            else RootExecuteException("Chmod compression failed: ${e.message}")
         }
     }
 

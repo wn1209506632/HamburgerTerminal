@@ -211,6 +211,41 @@
     <string name="compress_success">压缩成功</string>
     <string name="compress_failed">压缩失败</string>
     <string name="compress_format">格式</string>
+    <!-- B7：压缩级别 7 档 + APK 模式（MT §4） -->
+    <string name="compress_level">压缩级别</string>
+    <string name="compress_level_best">最好</string>
+    <string name="compress_level_better">更好</string>
+    <string name="compress_level_good">好</string>
+    <string name="compress_level_normal">标准</string>
+    <string name="compress_level_fast">快</string>
+    <string name="compress_level_fastest">最快</string>
+    <string name="compress_level_store">存储（不压缩）</string>
+    <string name="compress_level_apk">APK 模式</string>
+    <string name="compress_level_apk_hint">APK 模式：png/jpg/mp4 等已压缩格式按存储写入</string>
+    <!-- B7：更新方式（MT §4） -->
+    <string name="archive_update_mode">更新方式</string>
+    <string name="archive_update_replace_all">全部替换</string>
+    <string name="archive_update_newer">更新替换（按修改日期）</string>
+    <string name="archive_update_skip_all">全部跳过</string>
+    <!-- B7：向已有压缩包添加文件 -->
+    <string name="archive_add_files">添加</string>
+    <string name="archive_add_title">添加到压缩包</string>
+    <string name="archive_add_source">来源：另一栏当前目录 %1$s</string>
+    <string name="archive_add_empty">另一栏当前目录没有可添加的文件</string>
+    <string name="archive_add_selected">已选 %1$d 项</string>
+    <string name="archive_add_apply">添加</string>
+    <string name="archive_add_result">已添加 %1$d 项，替换 %2$d 项，跳过 %3$d 项</string>
+    <string name="archive_add_failed">添加失败</string>
+    <!-- B7：ZIP 内重命名（完整内部路径） -->
+    <string name="archive_rename_title">重命名（完整路径）</string>
+    <string name="archive_rename_hint">可跨目录：dir/file.txt → dir2/file.txt，父目录自动创建</string>
+    <string name="archive_rename_empty">路径不能为空</string>
+    <string name="archive_rename_trailing_slash">路径不能以 / 结尾</string>
+    <string name="archive_rename_parent_ref">路径不能包含 . 或 ..</string>
+    <string name="archive_rename_illegal">路径含非法字符</string>
+    <string name="archive_rename_failed">重命名失败：目标已存在或源条目不存在</string>
+    <string name="archive_rename_ok">已重命名</string>
+    <string name="menu_rename_entry">重命名</string>
     <string name="extract_title">解压</string>
     <string name="extract_hint">将解压到当前目录下的文件夹</string>
     <string name="extract_folder_name">目标文件夹名称</string>
