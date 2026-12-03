@@ -42,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,6 +63,7 @@ import com.tencent.weishi.core.root.RootShell
 import com.tencent.weishi.core.termux.EmbeddedTermuxEnv
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.max
@@ -186,36 +188,96 @@ private fun appendExecWithPseudoTty(sb: StringBuilder, busyboxQuoted: String) {
     sb.append("; else eval \"\$WISHI_CMD\" 2>&1; fi")
 }
 
+/**
+ * 单条命令：只负责「用哪个解释器跑这个路径」。
+ * [bundledBash] 由上游保证非 null —— 这台设备没有系统 bash，
+ * 回退裸 `bash <path>` 必然 exit 127，且与脚本自身报错无法区分。
+ */
 private fun buildExecShellCommand(
     pendingPath: String,
     kind: PendingExecKind,
-    bundledBash: String?
+    bundledBash: String
 ): String {
     val q = ShellEscape.shellSingleQuote(pendingPath)
     return when (kind) {
         PendingExecKind.ELF_BINARY -> q
-        PendingExecKind.SHELL_BASH ->
-            if (bundledBash != null) "${ShellEscape.shellSingleQuote(bundledBash)} $q" else "bash $q"
+        PendingExecKind.SHELL_BASH -> "${ShellEscape.shellSingleQuote(bundledBash)} $q"
         PendingExecKind.SHELL_POSIX -> "sh $q"
-        PendingExecKind.OTHER ->
-            if (bundledBash != null) "${ShellEscape.shellSingleQuote(bundledBash)} $q" else "bash $q"
+        PendingExecKind.OTHER -> "${ShellEscape.shellSingleQuote(bundledBash)} $q"
     }
+}
+
+/** 内置运行时缺失时只发这一条 echo（echo 是 shell 内建，不依赖 busybox）。 */
+private fun buildMissingRuntimeHintCommand(
+    expectedBash: String,
+    expectedBusybox: String,
+    bashOk: Boolean,
+    busyboxOk: Boolean
+): String {
+    val missing = buildList {
+        if (!bashOk) add("bash")
+        if (!busyboxOk) add("busybox")
+    }.joinToString(" / ")
+    val msg = "内置 shell 未就绪：缺少 $missing（$expectedBash ｜ $expectedBusybox 不存在或不可执行）。" +
+        "已尝试自动解压仍未成功，请到「设置 → 重新解压内置 shell」查看原因后重试。"
+    return "echo " + ShellEscape.shellSingleQuote(msg)
+}
+
+/** 非 root 且文件不可读时，把 mode/owner 一并说清（原来被 2>/dev/null 吞掉了）。 */
+private fun buildUnreadableHintCommand(path: String): String {
+    val perms = try {
+        RootShell.statPermissions(path)
+    } catch (_: Exception) {
+        null
+    }
+    val parts = perms?.trim()?.split(Regex("\\s+")).orEmpty()
+    val mode = parts.getOrNull(0)?.takeIf { it.isNotBlank() }
+    val owner = parts.getOrNull(1)?.takeIf { it.isNotBlank() }
+    val meta = listOfNotNull(mode?.let { "mode=$it" }, owner?.let { "owner=$it" }).joinToString(" ")
+    val detail = if (meta.isEmpty()) "" else "（$meta）"
+    val msg = "文件不可读$detail：$path；需要 root 或 chmod 755 后重试（当前为普通用户，读不到该路径）。"
+    return "echo " + ShellEscape.shellSingleQuote(msg)
 }
 
 /**
  * 生成交互 shell 执行命令。
+ *
+ * 两道前置检查，任一不过就只回显一条中文提示、**不发真实执行命令**：
+ * 1. 内置 bash/busybox 是否就位（这台设备没有系统 bash，链条第一步又是 busybox）；
+ * 2. 非 root 运行时可读性（不可读时 chmod 也必然 Permission denied）。
  */
 private fun buildRunPendingPathCommand(
     pendingPath: String,
     workDir: String,
     bundledBash: String?,
+    bundledBusybox: String?,
     embeddedUsrBin: String,
     runAsRoot: Boolean,
     termColumns: Int,
-    termRows: Int
+    termRows: Int,
+    execKind: PendingExecKind
 ): String {
-    val kind = classifyPendingExecPath(pendingPath)
-    val busyboxAbs = File(embeddedUsrBin, "busybox").absolutePath
+    val expectedBash = File(embeddedUsrBin, "bash").absolutePath
+    val expectedBusybox = File(embeddedUsrBin, "busybox").absolutePath
+    if (bundledBash == null || bundledBusybox == null) {
+        com.tencent.weishi.core.common.AppLog.w(
+            "WeishiTerminal",
+            "bashPath=${bundledBash ?: "null"} busybox=${bundledBusybox ?: "null"}，" +
+                "拒绝执行并回显提示: $pendingPath"
+        )
+        return buildMissingRuntimeHintCommand(
+            expectedBash = expectedBash,
+            expectedBusybox = expectedBusybox,
+            bashOk = bundledBash != null,
+            busyboxOk = bundledBusybox != null
+        )
+    }
+    if (!runAsRoot && !File(pendingPath).canRead()) {
+        return buildUnreadableHintCommand(pendingPath)
+    }
+
+    val kind = execKind
+    val busyboxAbs = bundledBusybox
     val busyboxQuoted = shellQuote(busyboxAbs)
     val cwdAssign = ShellEscape.shellAssignPathFromBase64("WISHI_CWD", workDir, busyboxAbs)
     val cwdRef = ShellEscape.shellExpandVar("WISHI_CWD")
@@ -234,7 +296,8 @@ private fun buildRunPendingPathCommand(
         append(cwdAssign).append("; ")
         append(cmdAssign).append("; ")
         append("cd ").append(cwdRef).append(" && ")
-        append("chmod +x ").append(pathQuoted).append(" 2>/dev/null && ")
+        // 不再 2>/dev/null：chmod 真出错就让它在终端里说出来
+        append("chmod +x ").append(pathQuoted).append(" && ")
         appendExecWithPseudoTty(this, busyboxQuoted)
     }
 }
@@ -266,6 +329,10 @@ fun TerminalScreen(
 
     var showSettings by remember { mutableStateOf(false) }
     var fontSp by remember { mutableStateOf(prefs.fontSizeSp) }
+    // P2：内置运行时缺失时，用户唯一能自救的入口就是这一行
+    val uiScope = rememberCoroutineScope()
+    var reextractBusy by remember { mutableStateOf(false) }
+    var reextractMsg by remember { mutableStateOf("") }
     val inputFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
 
@@ -302,7 +369,9 @@ fun TerminalScreen(
 
     LaunchedEffect(shell, initialCwd, scriptExtensionEnv, pendingScriptPath, runScriptAsRoot) {
         if (!EmbeddedTermuxEnv.isReady(context)) {
-            EmbeddedTermuxEnv.ensureExtracted(context)
+            // 解压失败不该把终端整块打崩：原子解压已保证旧运行时还在，
+            // 真失败就由下面的执行命令回显中文提示。
+            runCatching { EmbeddedTermuxEnv.ensureExtracted(context) }
         }
         withContext(Dispatchers.IO) {
             if (runScriptAsRoot && RootShell.isAvailable()) {
@@ -318,22 +387,38 @@ fun TerminalScreen(
         }
         if (pendingScriptPath.isNotBlank() && !scriptExecuted) {
             scriptExecuted = true
-            val bundledBashPath = EmbeddedTermuxEnv.bashPath(context)
-            val execKind = classifyPendingExecPath(pendingScriptPath)
-            val runCmd = buildRunPendingPathCommand(
-                pendingPath = pendingScriptPath,
-                workDir = initialCwd,
-                bundledBash = bundledBashPath,
-                embeddedUsrBin = embeddedBin,
-                runAsRoot = runScriptAsRoot,
-                termColumns = termCols,
-                termRows = termRows
-            )
-            com.tencent.weishi.core.common.AppLog.d(
-                "WeishiTerminal",
-                "runScript cwd=${shellQuote(initialCwd)} root=$runScriptAsRoot extEnv=$scriptExtensionEnv " +
-                    "execKind=$execKind cmdLen=${runCmd.length}"
-            )
+            // 解析运行时 + 判类型 + 拼命令全部放 IO：
+            // 其中任何一步都可能走 su（最长十几秒），绝不能落在主线程。
+            val runCmd = withContext(Dispatchers.IO) {
+                var bash = EmbeddedTermuxEnv.bashPath(context)
+                var busybox = EmbeddedTermuxEnv.busyboxPath(context)
+                if (bash == null || busybox == null) {
+                    // 运行时缺失（清数据 / 解压中断）时同步重试一次；
+                    // 仍缺就由 buildRunPendingPathCommand 回显中文提示，绝不发裸 bash。
+                    runCatching { EmbeddedTermuxEnv.ensureExtractedBlocking(context) }
+                    bash = EmbeddedTermuxEnv.bashPath(context)
+                    busybox = EmbeddedTermuxEnv.busyboxPath(context)
+                }
+                val execKind = classifyPendingExecPath(pendingScriptPath)
+                val cmd = buildRunPendingPathCommand(
+                    pendingPath = pendingScriptPath,
+                    workDir = initialCwd,
+                    bundledBash = bash,
+                    bundledBusybox = busybox,
+                    embeddedUsrBin = embeddedBin,
+                    runAsRoot = runScriptAsRoot,
+                    termColumns = termCols,
+                    termRows = termRows,
+                    execKind = execKind
+                )
+                com.tencent.weishi.core.common.AppLog.d(
+                    "WeishiTerminal",
+                    "runScript cwd=${shellQuote(initialCwd)} root=$runScriptAsRoot extEnv=$scriptExtensionEnv " +
+                        "execKind=$execKind bash=${bash ?: "null"} busybox=${busybox ?: "null"} " +
+                        "cmdLen=${cmd.length}"
+                )
+                cmd
+            }
             shell.send(runCmd)
         } else {
             shell.send("cd ${shellQuote(initialCwd)}")
@@ -573,6 +658,52 @@ fun TerminalScreen(
                         stringResource(R.string.terminal_note_colors),
                         style = MaterialTheme.typography.bodySmall
                     )
+                    Text(
+                        stringResource(R.string.terminal_runtime_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.padding(top = 12.dp)
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            enabled = !reextractBusy,
+                            onClick = {
+                                reextractBusy = true
+                                reextractMsg = context.getString(R.string.terminal_reextract_running)
+                                uiScope.launch {
+                                    val result = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            val bash = EmbeddedTermuxEnv.ensureExtractedBlocking(
+                                                context,
+                                                force = true
+                                            )
+                                            val busybox = EmbeddedTermuxEnv.busyboxPath(context)
+                                            if (bash != null && busybox != null) {
+                                                "成功：\nbash=$bash\nbusybox=$busybox"
+                                            } else {
+                                                "失败：解压后仍缺可执行文件\n" +
+                                                    "bash=${bash ?: "缺失"}\n" +
+                                                    "busybox=${busybox ?: "缺失"}"
+                                            }
+                                        }.getOrElse { e ->
+                                            "失败：${e.message ?: e::class.java.simpleName}\n" +
+                                                "旧运行时已保留（原子解压，不会越修越坏）"
+                                        }
+                                    }
+                                    reextractMsg = result
+                                    reextractBusy = false
+                                }
+                            }
+                        ) {
+                            Text(stringResource(R.string.terminal_reextract_shell))
+                        }
+                    }
+                    if (reextractMsg.isNotEmpty()) {
+                        Text(
+                            reextractMsg,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontSize = 12.sp
+                        )
+                    }
                 }
             },
             confirmButton = {

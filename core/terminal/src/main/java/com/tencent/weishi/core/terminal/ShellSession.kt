@@ -33,10 +33,40 @@ class ShellSession(
 
     private var stdin: OutputStream? = null
 
+    private companion object {
+        /** 强制重探的最小间隔：避免每次开终端都为一个已否定的结论再花 2s。 */
+        const val REPROBE_COOLDOWN_MS = 15_000L
+
+        @Volatile
+        var lastForcedReprobeAt: Long = 0L
+    }
+
     fun start() {
         if (running.getAndSet(true)) return
         try {
-            val useSu = useRootInteractiveShell && RootShell.isAvailable()
+            val wantsRoot = useRootInteractiveShell
+            var useSu = wantsRoot && RootShell.isAvailable()
+            if (wantsRoot && !useSu) {
+                // 用户明确要求 root，就不能静默换成 /system/bin/sh：
+                // RootShell 的负缓存只有 10s，首次授权弹窗刚点完时第一次探测
+                // 很可能已经超时判死。先作废缓存重探一次，再把结论写进终端首行。
+                val canReprobe = System.currentTimeMillis() - lastForcedReprobeAt > REPROBE_COOLDOWN_MS
+                if (canReprobe) {
+                    lastForcedReprobeAt = System.currentTimeMillis()
+                    onOutput("警告：已请求 ROOT，但 su 探测失败；正在重新探测一次…\n")
+                    try {
+                        SuResolver.invalidateSuCache()
+                    } catch (_: Exception) {
+                    }
+                    useSu = RootShell.isAvailable()
+                }
+                onOutput(
+                    if (useSu) "提示：重新探测成功，本次以 root 运行。\n"
+                    else "警告：未能取得 root 权限，已降级为普通用户（app uid）执行：\n" +
+                        "        /data/adb、/data/data 等目录不可读，需要 root 的脚本会失败。\n" +
+                        "        请在 root 管理器里授予本应用权限后重开终端。\n"
+                )
+            }
             val pb = if (useSu) {
                 ProcessBuilder(*RootShell.suInteractiveArgv())
             } else {

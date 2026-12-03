@@ -48,6 +48,9 @@
     <string name="terminal_font_size">字体大小</string>
     <string name="terminal_colors">配色预设</string>
     <string name="terminal_note_colors">配色在关闭对话框后立即生效。</string>
+    <string name="terminal_runtime_title">内置 shell 运行时</string>
+    <string name="terminal_reextract_shell">重新解压内置 shell</string>
+    <string name="terminal_reextract_running">正在重新解压…</string>
 
     <string name="perm_storage_title">存储访问</string>
     <string name="perm_storage_msg">浏览文件需要读取存储权限；Android 11 及以上建议在系统设置中授予「所有文件访问权限」。</string>
@@ -118,6 +121,7 @@
     <string name="script_btn_execute">执行</string>
     <string name="script_prefs_saved">已保存执行选项</string>
     <string name="script_root_unavailable">未检测到 Root，无法以 ROOT 执行</string>
+    <string name="script_root_required">该路径必须 root：当前未取得 root 权限，无法执行</string>
     <string name="script_use_termux">使用 Termux 执行（真实 GNU bash 环境）</string>
     <string name="script_termux_hint">需已安装 Termux；在其 ~/.termux/termux.properties 中设置 allow-external-apps=true，并在系统设置中授予本应用「在 Termux 环境中运行命令」。ROOT 或扩展环境时不可用。</string>
     <string name="script_termux_failed">无法启动 Termux 执行（请检查权限与 Termux 设置），将改用内置终端</string>

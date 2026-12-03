@@ -19,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,6 +35,7 @@ import com.tencent.weishi.core.prefs.TerminalPrefs
 import com.tencent.weishi.core.termux.TermuxRun
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private fun needsRootHintForPath(path: String): Boolean {
@@ -68,20 +70,28 @@ internal fun ScriptRunDialog(
     onEditBuiltin: (File) -> Unit
 ) {
     val context = LocalContext.current
+    val uiScope = rememberCoroutineScope()
+    /** 纯字符串判断（零子进程）：该路径 app uid 根本读不到，必须 root。 */
+    val rootRequired = remember(file.path) { needsRootForScript(file) }
     var useRoot by remember(file.path) {
-        mutableStateOf(terminalPrefs.scriptExecUseRoot || needsRootForScript(file))
+        mutableStateOf(terminalPrefs.scriptExecUseRoot || rootRequired)
     }
+    /** root 可用性：null = 探测中。绝不在主线程同步探测 su（最长 2s）。 */
+    var rootAvailable by remember(file.path) { mutableStateOf<Boolean?>(null) }
 
     androidx.compose.runtime.LaunchedEffect(file.path) {
-        withContext(Dispatchers.IO) {
-            if (!EmbeddedTermuxEnv.isReady(context)) {
-                EmbeddedTermuxEnv.ensureExtractedBlocking(context)
+        val available = withContext(Dispatchers.IO) {
+            // 一次解压失败不该让对话框崩掉：原子解压已保证旧运行时还在
+            runCatching {
+                if (!EmbeddedTermuxEnv.isReady(context)) {
+                    EmbeddedTermuxEnv.ensureExtractedBlocking(context)
+                }
             }
-            if (RootShell.isAvailable() &&
-                (terminalPrefs.scriptExecUseRoot || useRoot || needsRootHintForPath(file.absolutePath))
-            ) {
-                RootShell.suInteractiveArgv()
-            }
+            RootShell.isAvailable()
+        }
+        rootAvailable = available
+        if (available && (rootRequired || terminalPrefs.scriptExecUseRoot || useRoot)) {
+            withContext(Dispatchers.IO) { RootShell.suInteractiveArgv() }
         }
     }
 
@@ -98,17 +108,24 @@ internal fun ScriptRunDialog(
                     stringResource(R.string.script_dialog_prompt),
                     style = MaterialTheme.typography.bodyMedium
                 )
-                if (useRoot) {
+                if (useRoot && !rootRequired) {
                     Text(
                         stringResource(R.string.script_dialog_warn_root),
                         color = Color(0xFFD32F2F),
                         fontSize = 13.sp,
                         modifier = Modifier.padding(top = 8.dp)
                     )
-                } else if (needsRootForScript(file)) {
+                }
+                if (rootRequired) {
+                    // /data/adb 是 700 root:root，app uid 连 cd 都进不去；
+                    // 这里把「必须 root」写死，不再只给一句可被忽略的橙色提示。
                     Text(
-                        "访问 /、/system、/data/adb 等路径需勾选「使用 ROOT」，否则脚本无法读取根目录下文件。",
-                        color = Color(0xFFFF9800),
+                        if (rootAvailable == false) {
+                            "该路径必须 root：当前未取得 root 权限，无法执行。"
+                        } else {
+                            "该路径必须 root（/data/adb 等目录 app 无法进入），已锁定为 ROOT 执行。"
+                        },
+                        color = if (rootAvailable == false) Color(0xFFD32F2F) else Color(0xFFFF9800),
                         fontSize = 13.sp,
                         modifier = Modifier.padding(top = 8.dp)
                     )
@@ -121,6 +138,8 @@ internal fun ScriptRunDialog(
                 ) {
                     Checkbox(
                         checked = useRoot,
+                        // 必须 root 的路径禁止取消勾选：取消只会换来一行 Permission denied
+                        enabled = !rootRequired,
                         onCheckedChange = { v -> useRoot = v }
                     )
                     Text(
@@ -154,15 +173,33 @@ internal fun ScriptRunDialog(
                     }
                     TextButton(
                         onClick = {
-                            if (useRoot && !RootShell.isAvailable()) {
-                                Toast.makeText(context, R.string.script_root_unavailable, Toast.LENGTH_SHORT).show()
+                            // 必须 root 的路径：无权时直接拦下，绝不放行到终端里只吐一行 Permission denied
+                            if (rootRequired && rootAvailable == false) {
+                                Toast.makeText(context, R.string.script_root_required, Toast.LENGTH_LONG).show()
                                 return@TextButton
                             }
-                            terminalPrefs.scriptExecUseRoot = useRoot
-                            val cwd = file.parentFile?.absolutePath ?: "/"
-                            val scriptPath = file.absolutePath
-                            onExecute(cwd, scriptPath, useRoot, useRoot)
-                            onDismiss()
+                            uiScope.launch {
+                                if (rootRequired || useRoot) {
+                                    val ok = rootAvailable
+                                        ?: withContext(Dispatchers.IO) { RootShell.isAvailable() }
+                                    rootAvailable = ok
+                                    if (!ok) {
+                                        Toast.makeText(
+                                            context,
+                                            if (rootRequired) R.string.script_root_required
+                                            else R.string.script_root_unavailable,
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                        return@launch
+                                    }
+                                    withContext(Dispatchers.IO) { RootShell.suInteractiveArgv() }
+                                }
+                                terminalPrefs.scriptExecUseRoot = useRoot
+                                val cwd = file.parentFile?.absolutePath ?: "/"
+                                val scriptPath = file.absolutePath
+                                onExecute(cwd, scriptPath, useRoot, useRoot)
+                                onDismiss()
+                            }
                         }
                     ) {
                         Text(stringResource(R.string.script_btn_execute))
