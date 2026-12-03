@@ -1,8 +1,5 @@
 package com.tencent.weishi.file
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.os.Environment
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -82,8 +79,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.style.TextOverflow
 import com.tencent.weishi.core.res.R
 import com.tencent.weishi.core.prefs.AppSettings
@@ -91,6 +88,7 @@ import com.tencent.weishi.core.root.RootShell
 import com.tencent.weishi.core.prefs.TerminalPrefs
 import com.tencent.weishi.designsystem.Duration
 import com.tencent.weishi.designsystem.Easing
+import com.tencent.weishi.designsystem.TouchMin
 import com.tencent.weishi.designsystem.appColors
 import com.tencent.weishi.file.search.FileQuery
 import com.tencent.weishi.file.search.filter as filterItems
@@ -150,7 +148,7 @@ fun DualPaneFileScreen(
     var inlineEditorFile by remember { mutableStateOf<File?>(null) }
     var compressDialogFiles by remember { mutableStateOf<List<File>?>(null) }
     var extractDialogFile by remember { mutableStateOf<File?>(null) }
-    var dialogEditPath by remember { mutableStateOf(false) }
+    var dialogPathJump by remember { mutableStateOf(false) }
     var scriptRunDialogFile by remember { mutableStateOf<File?>(null) }
     // P3-B2b：搜索对话框 + 结果页（与 B2a 的内联过滤条并存，互不替代）
     var searchDialogOpen by remember { mutableStateOf(false) }
@@ -422,7 +420,17 @@ fun DualPaneFileScreen(
             MtSideDrawerContent(
                 modifier = Modifier.fillMaxHeight(),
                 settings = settings,
+                drawerOpen = drawerState.isOpen,
                 onDarkThemeChange = onDarkThemeChange,
+                onOpenBookmark = { path ->
+                    scope.launch {
+                        drawerState.close()
+                        // 书签跳转同样只走 navigateTo（含可读性判断与刷新）
+                        if (!vm.navigateTo(vm.activePane, File(path))) {
+                            Toast.makeText(context, R.string.path_jump_error_missing, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
                 onNavigateInternal = {
                     scope.launch {
                         drawerState.close()
@@ -534,19 +542,17 @@ fun DualPaneFileScreen(
                                     shape = RoundedCornerShape(10.dp)
                                 )
                                 .combinedClickable(
-                                    onClick = { dialogEditPath = true },
+                                    onClick = { dialogPathJump = true },
+                                    // P3-B4 / MT §6：长按顶栏路径直接复制（提示统一走 COPY-DECK 的 toast_path_copied）
                                     onLongClick = {
-                                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                        val clip = ClipData.newPlainText("path", vm.dirOf(vm.activePane).absolutePath)
-                                        clipboard.setPrimaryClip(clip)
-                                        Toast.makeText(context, R.string.toast_path_copied, Toast.LENGTH_SHORT).show()
+                                        copyPathToClipboard(context, vm.dirOf(vm.activePane).absolutePath)
                                     }
                                 )
                         ) {
                             Text(
                                 text = vm.dirOf(vm.activePane).absolutePath,
                                 color = onBar,
-                                fontSize = 13.sp,
+                                style = MaterialTheme.typography.bodyMedium,
                                 maxLines = 2,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                             )
@@ -632,7 +638,7 @@ fun DualPaneFileScreen(
                         Text(
                             text = stringResource(R.string.header_stats_line, folderCount, fileCount, storageStr),
                             color = subBar,
-                            fontSize = 11.sp,
+                            style = MaterialTheme.typography.labelSmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
@@ -672,7 +678,8 @@ fun DualPaneFileScreen(
                     contentTint = bottomIconTint,
                     onExpandSheet = { bottomSheetOpen = true },
                     onAdd = { dialogPickCreate = vm.activePane },
-                    onOpenBookmarks = { dialogBookmarks = true }
+                    onOpenBookmarks = { dialogBookmarks = true },
+                    onLongPressUp = { dialogPathJump = true }
                 )
             }
         ) { padding ->
@@ -861,8 +868,8 @@ fun DualPaneFileScreen(
         setBookmarks = { dialogBookmarks = it },
         dialogSettings = dialogSettings,
         setSettings = { dialogSettings = it },
-        dialogEditPath = dialogEditPath,
-        setEditPath = { dialogEditPath = it },
+        dialogPathJump = dialogPathJump,
+        setPathJump = { dialogPathJump = it },
         pendingDelete = pendingDelete,
         setPendingDelete = { pendingDelete = it },
         onConfirmDelete = { files ->
@@ -913,6 +920,7 @@ fun DualPaneFileScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MtBottomNavBar(
     vm: DualPaneViewModel,
@@ -922,6 +930,7 @@ private fun MtBottomNavBar(
     onExpandSheet: () -> Unit,
     onAdd: () -> Unit,
     onOpenBookmarks: () -> Unit,
+    onLongPressUp: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val accent = MaterialTheme.appColors.accent
@@ -961,7 +970,7 @@ private fun MtBottomNavBar(
                     } else {
                         for (path in recents.take(15)) {
                             DropdownMenuItem(
-                                text = { Text(path, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp) },
+                                text = { Text(path, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium) },
                                 onClick = {
                                     recentMenuOpen = false
                                     // 之前这里漏了 refresh()：进目录后列表不刷新（审计 3 处之一）
@@ -1012,16 +1021,23 @@ private fun MtBottomNavBar(
                     modifier = Modifier.size(22.dp)
                 )
             }
-            // 上一层
-            IconButton(
-                onClick = { vm.goUp(vm.activePane) },
-                enabled = vm.canGoUp(vm.activePane),
-                modifier = Modifier.weight(1f)
+            // 返回上级（MT §6：单击上翻，长按输入路径直接跳）
+            val canUp = vm.canGoUp(vm.activePane)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(TouchMin)
+                    .combinedClickable(
+                        role = Role.Button,
+                        onClick = { if (canUp) vm.goUp(vm.activePane) },
+                        onLongClick = onLongPressUp
+                    ),
+                contentAlignment = Alignment.Center
             ) {
                 Icon(
                     Icons.Default.ArrowUpward,
-                    contentDescription = "上一层",
-                    tint = contentTint,
+                    contentDescription = stringResource(R.string.action_up),
+                    tint = if (canUp) contentTint else contentTint.copy(alpha = 0.38f),
                     modifier = Modifier.size(22.dp)
                 )
             }

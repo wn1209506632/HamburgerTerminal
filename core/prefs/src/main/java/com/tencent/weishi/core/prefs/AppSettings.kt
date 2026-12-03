@@ -135,6 +135,43 @@ class AppSettings(context: Context) {
         }
     }
 
+    /**
+     * 拖拽排序的落点提交：把 [fromIndex] 的项移到 [toIndex]。
+     *
+     * 与「上移 / 下移」的区别是跨多格一次到位 —— 手指拖过 3 行就只写一次盘，
+     * 不会在中途每一格各存一次导致抖动。越界索引直接丢弃，不抛异常。
+     */
+    fun moveBookmark(fromIndex: Int, toIndex: Int) {
+        val b = bookmarks()
+        if (fromIndex !in b.indices) return
+        val to = toIndex.coerceIn(0, b.lastIndex)
+        if (fromIndex == to) return
+        val item = b.removeAt(fromIndex)
+        b.add(to, item)
+        saveBookmarks(b)
+    }
+
+    /**
+     * 路径跳转历史（最近 [JUMP_HISTORY_LIMIT] 条，最新的在前）。
+     *
+     * 与 [recentPaths] 分开存：那个是「浏览过」的全量足迹（30 条），
+     * 这个只记「手动输过 / 长按跳转过」的路径，弹窗里才不会被日常翻目录的记录淹掉。
+     */
+    fun jumpHistory(): List<String> {
+        val raw = p.getString(KEY_JUMP_HISTORY, "") ?: ""
+        return raw.split(RECENT_SEP).filter { it.isNotBlank() }.take(JUMP_HISTORY_LIMIT)
+    }
+
+    /** 记一条跳转历史；重复路径提到最前，超限丢最旧。 */
+    fun noteJumpPath(path: String) {
+        val norm = path.trim().replace('\\', '/').trimEnd('/').ifEmpty { "/" }
+        val cur = jumpHistory().toMutableList()
+        cur.remove(norm)
+        cur.add(0, norm)
+        while (cur.size > JUMP_HISTORY_LIMIT) cur.removeAt(cur.lastIndex)
+        p.edit().putString(KEY_JUMP_HISTORY, cur.joinToString(RECENT_SEP)).apply()
+    }
+
     /** 最近打开的目录路径（当前栏切换时写入），最多保留 30 条 */
     fun recentPaths(): List<String> {
         val raw = p.getString(KEY_RECENT, "") ?: ""
@@ -223,6 +260,8 @@ class AppSettings(context: Context) {
         private const val KEY_DARK = "dark_theme"
         private const val KEY_DUAL_PANE = "dual_pane"
         private const val KEY_RECENT = "recent_paths"
+        private const val KEY_JUMP_HISTORY = "jump_history"
+        private const val JUMP_HISTORY_LIMIT = 10
         private const val KEY_CUSTOM_SU = "custom_su_path"
         private const val KEY_CUSTOM_SU_ENABLED = "custom_su_enabled"
         private const val KEY_SU_CACHE_PATH = "su_cache_path"

@@ -7,16 +7,25 @@ import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -29,12 +38,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -64,8 +73,8 @@ internal fun MtDialogs(
     setBookmarks: (Boolean) -> Unit,
     dialogSettings: Boolean,
     setSettings: (Boolean) -> Unit,
-    dialogEditPath: Boolean,
-    setEditPath: (Boolean) -> Unit,
+    dialogPathJump: Boolean,
+    setPathJump: (Boolean) -> Unit,
     pendingDelete: List<File>? = null,
     setPendingDelete: (List<File>?) -> Unit = {},
     onConfirmDelete: (List<File>) -> Unit = {},
@@ -450,7 +459,7 @@ internal fun MtDialogs(
                         Text(
                             "状态: ${if (suAvailable) "✓ 可用" else "✗ 不可用"}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (suAvailable) Color(0xFF4CAF50) else Color(0xFFF44336),
+                            color = if (suAvailable) c.success else c.error,
                             modifier = Modifier.padding(bottom = 8.dp)
                         )
                         
@@ -633,21 +642,20 @@ internal fun MtDialogs(
             onDismissRequest = { setProps(null) },
             title = { Text(stringResource(R.string.properties)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    // 路径 - 长按复制
-                    Text(
-                        text = stringResource(R.string.prop_path, file.absolutePath),
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.combinedClickable(
-                            onClick = { /* 单击无操作 */ },
-                            onLongClick = {
-                                // 复制路径到剪贴板
-                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                val clip = ClipData.newPlainText("文件路径", file.absolutePath)
-                                clipboard.setPrimaryClip(clip)
-                                Toast.makeText(context, R.string.toast_path_copied, Toast.LENGTH_SHORT).show()
-                            }
-                        )
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    // 名称 / 路径：长按任意一行都复制完整路径（路径 + 名称，MT §6）
+                    CopyablePropLine(
+                        label = stringResource(R.string.prop_name, file.name.ifBlank { file.absolutePath }),
+                        copyValue = file.absolutePath,
+                        context = context
+                    )
+                    CopyablePropLine(
+                        label = stringResource(R.string.prop_path, file.absolutePath),
+                        copyValue = file.absolutePath,
+                        context = context
                     )
                     Text(
                         stringResource(
@@ -703,6 +711,11 @@ internal fun MtDialogs(
                         Toast.makeText(context, if (ok) R.string.done else R.string.error_generic, Toast.LENGTH_SHORT).show()
                         refresh()
                     }) { Text(stringResource(R.string.apply_perm)) }
+                    Text(
+                        text = stringResource(R.string.prop_copy_hint),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = c.textTertiary
+                    )
                 }
             },
             confirmButton = {
@@ -711,39 +724,177 @@ internal fun MtDialogs(
         )
     }
     
-    // 路径编辑对话框
-    if (dialogEditPath) {
-        var pathText by remember { mutableStateOf(vm.dirOf(vm.activePane).absolutePath) }
-        AlertDialog(
-            onDismissRequest = { setEditPath(false) },
-            title = { Text("编辑路径") },
-            text = {
-                OutlinedTextField(
-                    value = pathText,
-                    onValueChange = { pathText = it },
-                    label = { Text("输入路径") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            confirmButton = {
-                Button(onClick = {
-                    val targetPath = pathText.trim()
-                    val targetFile = File(targetPath)
-
-                    // 路径栏手输跳转：navigateTo 内部判可读性并触发刷新（FileLister.canOpenDir 会自动尝试 ROOT）
-                    if (vm.navigateTo(vm.activePane, targetFile)) {
-                        setEditPath(false)
-                    } else {
-                        Toast.makeText(context, "路径无效或无法访问", Toast.LENGTH_SHORT).show()
-                    }
-                }) { Text(stringResource(R.string.ok)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { setEditPath(false) }) { Text(stringResource(R.string.cancel)) }
+    // ── 路径跳转（P3-B4 / MT §6：长按底栏「返回上级」）──
+    if (dialogPathJump) {
+        PathJumpDialog(
+            currentPath = vm.dirOf(vm.activePane).absolutePath,
+            history = settings.jumpHistory(),
+            onDismiss = { setPathJump(false) },
+            onJump = { path ->
+                // navigateTo 内部判可读性并触发刷新（FileLister.canOpenDir 会自动尝试 ROOT）
+                val ok = vm.navigateTo(vm.activePane, File(path))
+                if (ok) settings.noteJumpPath(path)
+                ok
             }
         )
     }
+}
+
+/**
+ * 路径跳转对话框（P3-B4，对齐 MT §6「长按下方工具栏的返回上级 → 输入路径跳转」）。
+ *
+ * 三个硬要求：
+ *  1. **历史下拉**：最近 10 条手动跳转过的路径（[AppSettings.jumpHistory]），落 prefs，冷启后还在；
+ *  2. **回车 = 确定**：`ImeAction.Go` 直接提交，不用先收键盘再点按钮；
+ *  3. **失败不关**：路径打不开时行内报错（红框 + 一行说明），输入内容原样留着，
+ *     用户改一个字符就能重试 —— 关掉再重开是最烦人的那种「差一点」。
+ *
+ * @param currentPath 打开时的当前目录（作为初始值：多数情况是改其中一段，不是从零敲）
+ * @param history     最近跳转过的路径（最新在前，最多 10 条）
+ * @param onJump      提交回调；返回 true = 已跳转（对话框随即关闭），false = 路径不可用
+ */
+@Composable
+internal fun PathJumpDialog(
+    currentPath: String,
+    history: List<String>,
+    onDismiss: () -> Unit,
+    onJump: (String) -> Boolean
+) {
+    val c = MaterialTheme.appColors
+    var text by remember { mutableStateOf(currentPath) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var historyOpen by remember { mutableStateOf(false) }
+    val errBlank = stringResource(R.string.path_jump_error_blank)
+    val errMissing = stringResource(R.string.path_jump_error_missing)
+
+    fun submit() {
+        val target = text.trim()
+        if (target.isEmpty()) {
+            error = errBlank
+            return
+        }
+        if (onJump(target)) onDismiss() else error = errMissing
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.path_jump_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = stringResource(R.string.path_jump_sub),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.textTertiary
+                )
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = {
+                        text = it
+                        // 一改输入就清掉旧报错：报错说的是上一次的路径，不该黏在新内容上
+                        if (error != null) error = null
+                    },
+                    singleLine = true,
+                    isError = error != null,
+                    label = { Text(stringResource(R.string.path_jump_label)) },
+                    placeholder = { Text(stringResource(R.string.path_jump_placeholder)) },
+                    trailingIcon = {
+                        Box {
+                            IconButton(
+                                onClick = { historyOpen = true },
+                                enabled = history.isNotEmpty()
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.History,
+                                    contentDescription = stringResource(R.string.path_jump_history),
+                                    tint = if (history.isEmpty()) c.textTertiary else c.accent
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = historyOpen,
+                                onDismissRequest = { historyOpen = false },
+                                modifier = Modifier.heightIn(max = 320.dp)
+                            ) {
+                                if (history.isEmpty()) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                stringResource(R.string.path_jump_history_empty),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = c.textSecondary
+                                            )
+                                        },
+                                        onClick = { historyOpen = false },
+                                        enabled = false
+                                    )
+                                } else {
+                                    history.take(10).forEach { path ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = path,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            },
+                                            onClick = {
+                                                historyOpen = false
+                                                text = path
+                                                error = null
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                    keyboardActions = KeyboardActions(onGo = { submit() }),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                error?.let { msg ->
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { submit() }) { Text(stringResource(R.string.ok)) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+        }
+    )
+}
+
+/**
+ * 属性弹窗的一行文字：单击无操作，长按复制 [copyValue]。
+ * 名称行与路径行共用，两处的长按行为必须一模一样（MT §6）。
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun CopyablePropLine(label: String, copyValue: String, context: Context) {
+    Text(
+        text = label,
+        style = MaterialTheme.typography.bodySmall,
+        modifier = Modifier
+            .fillMaxWidth()
+            .combinedClickable(
+                onClick = { /* 单击无操作：这一行只有长按语义 */ },
+                onLongClick = { copyPathToClipboard(context, copyValue) }
+            )
+            .padding(vertical = 2.dp)
+    )
+}
+
+/** 复制路径到剪贴板 + 统一 Toast（顶栏 / 属性弹窗共用，提示文案只有一处）。 */
+internal fun copyPathToClipboard(context: Context, path: String) {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    clipboard.setPrimaryClip(ClipData.newPlainText("path", path))
+    Toast.makeText(context, R.string.toast_path_copied, Toast.LENGTH_SHORT).show()
 }
 
 internal enum class CreateKind { FOLDER, FILE }

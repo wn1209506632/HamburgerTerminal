@@ -313,4 +313,20 @@
     <!-- 抽屉分组副标题：主标题仍是「本地 / 书签」 -->
     <string name="drawer_storage_group">冰箱</string>
     <string name="drawer_bookmarks_group">常去的地方</string>
+
+    <!-- P3-B4：长按交互（MT §6） -->
+    <string name="path_jump_title">输入路径</string>
+    <string name="path_jump_sub">直达某个目录，别一层层点。</string>
+    <string name="path_jump_label">路径</string>
+    <string name="path_jump_placeholder">/sdcard/Download</string>
+    <string name="path_jump_history">最近路径</string>
+    <string name="path_jump_history_empty">还没有记录</string>
+    <string name="path_jump_error_blank">先输入一个路径</string>
+    <string name="path_jump_error_missing">路径不存在，或没有访问权限</string>
+    <string name="prop_name">名称：%1$s</string>
+    <string name="prop_copy_hint">长按名称或路径，复制完整路径</string>
+    <string name="bookmark_delete_title">移出这个书签？</string>
+    <string name="bookmark_delete_sub">只从书签里拿掉，文件本身不动。</string>
+    <string name="bookmark_delete_confirm">移出</string>
+    <string name="bookmark_gesture_hint">长按拖动排序，右滑删除</string>
 </resources>
