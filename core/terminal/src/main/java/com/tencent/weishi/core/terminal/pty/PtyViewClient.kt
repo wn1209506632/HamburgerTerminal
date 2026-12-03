@@ -161,13 +161,10 @@ class PtyViewClient(
         Log.i(TAG, "${tag ?: "-"}: $message")
     }
 
-    override fun logDebug(tag: String?, message: String?) {
-        Log.d(TAG, "${tag ?: "-"}: $message")
-    }
+    // P1-4：debug/verbose 会把终端屏幕内容刷进 logcat，release 一律丢掉。
+    override fun logDebug(tag: String?, message: String?) = Unit
 
-    override fun logVerbose(tag: String?, message: String?) {
-        Log.v(TAG, "${tag ?: "-"}: $message")
-    }
+    override fun logVerbose(tag: String?, message: String?) = Unit
 
     override fun logStackTraceWithMessage(tag: String?, message: String?, e: Exception?) {
         Log.e(TAG, "${tag ?: "-"}: $message", e)

@@ -48,6 +48,26 @@ class PureJavaArchiveOperator : ArchiveOperator {
         /** 探针结果短时缓存：key=目录绝对路径，value=(过期时间戳, 是否可写)。TTL 3 秒。 */
         private val dirWritableCache = ConcurrentHashMap<String, Pair<Long, Boolean>>()
         private const val PROBE_TTL_MS = 3000L
+
+        /**
+         * P1-1：判断 [out] 是否确实位于 [root] 目录内。
+         *
+         * 不能写成 `out.canonicalPath.startsWith(root.canonicalPath)`——裸前缀比较会把
+         * `/tmp/DownloadEvil` 当成 `/tmp/Download` 的子路径（Zip Slip 前缀绕过）。
+         * 必须先 canonical 化，再要求「完全相等」或「以 root + 分隔符 开头」。
+         *
+         * 公开给 :app 的纯 JVM 单测（ZipSlipTest）用。
+         */
+        @JvmStatic
+        fun isPathInside(root: File, out: File): Boolean {
+            return try {
+                val rootPath = root.canonicalPath
+                val outPath = out.canonicalPath
+                outPath == rootPath || outPath.startsWith(rootPath + File.separator)
+            } catch (_: Exception) {
+                false
+            }
+        }
     }
 
     // ======================== ArchiveOperator 接口 ========================
@@ -867,14 +887,8 @@ class PureJavaArchiveOperator : ArchiveOperator {
         return total
     }
 
-    /** Zip Slip 防护：确保输出路径在目标目录内。 */
-    private fun isSafePath(targetDir: File, outFile: File): Boolean {
-        return try {
-            outFile.canonicalPath.startsWith(targetDir.canonicalPath)
-        } catch (_: Exception) {
-            false
-        }
-    }
+    /** Zip Slip 防护：确保输出路径在目标目录内（canonical 化 + 目录边界比较，见 [isPathInside]）。 */
+    private fun isSafePath(targetDir: File, outFile: File): Boolean = isPathInside(targetDir, outFile)
 
     /** 路径归一化（选择器匹配用）。 */
     private fun normalizeSel(path: String): String {

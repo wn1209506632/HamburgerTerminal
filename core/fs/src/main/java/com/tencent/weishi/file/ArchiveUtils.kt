@@ -358,20 +358,45 @@ object ArchiveUtils {
         }
     }
 
-    /** 恢复目录原始权限。 */
+    /**
+     * 恢复目录原始权限（P1-5）。
+     *
+     * 不变量：`chmod 777` 只允许存在于解压/压缩窗口内，函数返回前必须恢复。
+     * - 目录是我们新建的 → 没有原值可读，统一回落到 755（旧实现直接 skip，把 777 留在磁盘上）；
+     * - 目录本来就在 → 恢复读到的原值；读不到（origMode=null）就不动，避免把别人的目录降权。
+     * 失败重试 3 次并落可查日志。
+     */
     private fun restoreMode(absPath: String, origMode: String?, dirCreatedByUs: Boolean) {
+        val targetMode = when {
+            dirCreatedByUs -> origMode?.takeIf { it.isNotBlank() } ?: "755"
+            !origMode.isNullOrBlank() -> origMode
+            else -> return
+        }
+        // 日志只留目录名，避免 release logcat 里出现完整路径（P1-4）
+        val shown = absPath.substringAfterLast('/')
         runCatching {
-            if (dirCreatedByUs) {
-                AppLog.d(TAG, "Chmod: dir created by us, skip restore for $absPath")
-            } else if (!origMode.isNullOrBlank()) {
-                val q = RootShell.shellSingleQuote(absPath)
-                val r = RootShell.execSu("chmod $origMode $q 2>&1", 10_000L)
-                if (r.exitCode != 0) {
-                    AppLog.w(TAG, "Chmod: restore mode $origMode failed for $absPath: ${r.stdout}")
-                } else {
-                    AppLog.d(TAG, "Chmod: restored mode $origMode for $absPath")
+            val q = RootShell.shellSingleQuote(absPath)
+            repeat(3) { attempt ->
+                val r = RootShell.execSu("chmod $targetMode $q 2>&1", 10_000L)
+                if (r.exitCode == 0) {
+                    AppLog.d(
+                        TAG,
+                        "Chmod: restored mode $targetMode for $shown " +
+                            "(created=$dirCreatedByUs, attempt=${attempt + 1})"
+                    )
+                    return@runCatching
                 }
+                AppLog.w(
+                    TAG,
+                    "Chmod: restore attempt ${attempt + 1}/3 failed for $shown: ${r.stdout.take(120)}"
+                )
             }
+            // TODO(P1-5)：3 次仍失败时，复用 P0-2 SelinuxGuard 的「marker + 启动自检」补恢复。
+            //  当前至少留下可查记录：logcat 搜 "restore mode ... FAILED"。
+            AppLog.e(
+                TAG,
+                "Chmod: restore mode $targetMode FAILED after 3 attempts for $shown; manual chmod required"
+            )
         }
     }
 
@@ -789,7 +814,7 @@ object ArchiveUtils {
                     AppLog.e(TAG, "Cache+cp fallback: su cp to /data/local/tmp also failed: ${cpResult2.stdout}")
                     return@withContext false
                 }
-                AppLog.i(TAG, "Cache+cp fallback: archive copied to /data/local/tmp: ${dataLocalTmp.absolutePath}")
+                AppLog.i(TAG, "Cache+cp fallback: archive copied to /data/local/tmp: ${dataLocalTmp.name}")
                 try {
                     if (!targetDir.exists()) {
                         if (!suMkdir(targetDir.absolutePath)) return@withContext false
@@ -820,7 +845,7 @@ object ArchiveUtils {
             // 3) 确保目标目录存在（SELinux-aware，支持 /data/adb/ 等受限目录）
             if (!targetDir.exists()) {
                 if (!suMkdir(targetDir.absolutePath)) {
-                    AppLog.e(TAG, "Cache+cp fallback: mkdir failed for ${targetDir.absolutePath}")
+                    AppLog.e(TAG, "Cache+cp fallback: mkdir failed for ${targetDir.name}")
                     return@withContext false
                 }
             }
@@ -837,7 +862,7 @@ object ArchiveUtils {
                 return@withContext false
             }
 
-            AppLog.i(TAG, "Cache+cp fallback extraction succeeded for ${targetDir.absolutePath}")
+            AppLog.i(TAG, "Cache+cp fallback extraction succeeded for ${targetDir.name}")
             true
         } finally {
             suRm(tempDir.absolutePath)
@@ -863,10 +888,10 @@ object ArchiveUtils {
         entriesOnly: Boolean,
         selectionPaths: Collection<String> = emptyList()
     ): Boolean = withContext(Dispatchers.IO) {
-        AppLog.i(TAG, "Isolated source detected: ${archive.absolutePath}")
+        AppLog.i(TAG, "Isolated source detected: ${archive.name}")
 
         if (!RootShell.isAvailable()) {
-            AppLog.e(TAG, "Isolated source but root not available: ${archive.absolutePath}")
+            AppLog.e(TAG, "Isolated source but root not available: ${archive.name}")
             return@withContext false
         }
 
@@ -875,11 +900,11 @@ object ArchiveUtils {
             ?: return@withContext false
 
         try {
-            AppLog.i(TAG, "Isolated source cache copy: ${cacheTmp.absolutePath} (${cacheTmp.length()} bytes)")
+            AppLog.i(TAG, "Isolated source cache copy: ${cacheTmp.name} (${cacheTmp.length()} bytes)")
 
             // 2) 判断目标目录是否需要 root 写入
             val dstNeedRoot = needRootForWrite(targetDir.absolutePath)
-            AppLog.d(TAG, "Isolated source: target needRoot=$dstNeedRoot, target=${targetDir.absolutePath}")
+            AppLog.d(TAG, "Isolated source: target needRoot=$dstNeedRoot, target=${targetDir.name}")
 
             if (dstNeedRoot) {
                 // 目标受限：走 chmod+Java 降级链（cache 副本作为源，app 可读）
@@ -929,7 +954,7 @@ object ArchiveUtils {
             runCatching { tmpFile.delete() }
             return@withContext null
         }
-        AppLog.i(TAG, "Isolated source copied to cache: ${tmpFile.absolutePath} (${tmpFile.length()} bytes)")
+        AppLog.i(TAG, "Isolated source copied to cache: ${tmpFile.name} (${tmpFile.length()} bytes)")
         tmpFile
     }
 

@@ -210,13 +210,11 @@ class PtySession(private val context: Context) {
             Log.i(TAG, "${tag ?: "-"}: $message")
         }
 
-        override fun logDebug(tag: String?, message: String?) {
-            Log.d(TAG, "${tag ?: "-"}: $message")
-        }
+        // P1-4：Termux 的 debug/verbose 会把屏幕内容（含命令、路径、可能的口令）刷进 logcat，
+        // release 一律丢掉；需要排查时在 debug 构建里临时打开。
+        override fun logDebug(tag: String?, message: String?) = Unit
 
-        override fun logVerbose(tag: String?, message: String?) {
-            Log.v(TAG, "${tag ?: "-"}: $message")
-        }
+        override fun logVerbose(tag: String?, message: String?) = Unit
 
         override fun logStackTraceWithMessage(tag: String?, message: String?, e: Exception?) {
             Log.e(TAG, "${tag ?: "-"}: $message", e)

@@ -81,7 +81,6 @@ object IntentOpen {
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, mime)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         
@@ -116,12 +115,11 @@ object IntentOpen {
                 return false
             }
             
-            // 创建 Intent
+            // 创建 Intent（P0-3：VIEW 只给 READ，不再带 WRITE）
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(fileUri, mime)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
             }
             
             // 查询可以处理的应用
@@ -179,6 +177,7 @@ object IntentOpen {
         val edit = Intent(Intent.ACTION_EDIT).apply {
             setDataAndType(uri, "text/plain")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            // 外部编辑器要能保存，才保留 WRITE；写的是 cacheDir 里的副本，不会回写原文件。
             addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
@@ -385,8 +384,21 @@ object IntentOpen {
         return try {
             val authority = "${context.packageName}.fileprovider"
             AppLog.d("IntentOpen", "FileProvider authority: $authority")
-            
-            val uri = FileProvider.getUriForFile(context, authority, file)
+
+            // P0-3 断言：file_paths.xml 只剩 cache-path，任何不在 cacheDir 内的文件都不许进
+            // FileProvider。这里先失败（fail-closed），而不是把路径丢给 FileProvider 去猜——
+            // 一旦哪天 root-path 被加回来，这条断言仍然拦得住 /data、/system 之类的路径。
+            val cacheRoot = context.cacheDir.canonicalFile
+            val target = file.canonicalFile
+            val insideCache = target == cacheRoot ||
+                target.path.startsWith(cacheRoot.path + File.separator)
+            if (!insideCache) {
+                throw IllegalArgumentException(
+                    "FileProvider path outside cacheDir: ${target.name}"
+                )
+            }
+
+            val uri = FileProvider.getUriForFile(context, authority, target)
             AppLog.d("IntentOpen", "✓ Generated URI: $uri")
             uri
         } catch (e: IllegalArgumentException) {
@@ -482,19 +494,18 @@ object IntentOpen {
                         try {
                             context.revokeUriPermission(
                                 uri,
-                                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION
                             )
                         } catch (e: Exception) {
                             // 忽略撤销失败
                         }
                         
-                        // 授予新权限
+                        // 授予新权限：P0-3 只给 READ —— 分享出去的是 cacheDir 里的只读副本，
+                        // 第三方应用没有任何理由写回，也不允许把授权持久化。
                         context.grantUriPermission(
                             packageName,
                             uri,
-                            Intent.FLAG_GRANT_READ_URI_PERMISSION or 
-                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
-                            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
                         )
                         grantedCount++
                         AppLog.d("IntentOpen", "✓ Granted to: $packageName ($appName)")
@@ -672,8 +683,9 @@ object IntentOpen {
                 return false
             }
             
-            // 安装 APK
-            val installCommand = "pm install -r -t -d -g $tmpPathQuoted"
+            // P1-2：只保留 -r（覆盖安装）。-g 会自动授予运行时权限，-d 允许降级，
+            // -t 允许 test-only 包——静默安装没有理由替用户做这些决定。
+            val installCommand = "pm install -r $tmpPathQuoted"
             val installResult = com.tencent.weishi.core.root.RootShell.execSu(installCommand, 120000L)
             
             // 清理临时文件

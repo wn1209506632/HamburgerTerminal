@@ -7,7 +7,9 @@
 -->
 <full-backup-content>
     <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+      P1-3：allowBackup=false 时本文件不生效；下面的 exclude 是第二道闸——万一有人改回 true，
+      凭据与终端环境也不会被带出去。
+    -->
+    <exclude domain="sharedpref" path="." />
+    <exclude domain="file" path="termux/" />
 </full-backup-content>

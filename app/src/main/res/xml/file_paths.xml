@@ -1,8 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
-    <!-- 外置存储与根路径，供「打开方式」通过 FileProvider 分享读权限 -->
-    <external-path name="external" path="." />
-    <root-path name="root" path="." />
+    <!--
+      P0-3：只保留 cache-path。
+      原来配置里的「根路径 path="."」（等于整台设备的 /）与「外置存储 path="."」
+      （等于整个外置存储）等于给任何拿到 content:// URI 的第三方应用无限读权限，已删除。
+      分享前一律由 IntentOpen 复制到 cacheDir/shared_files。
+    -->
     <!-- 缓存目录，用于共享文件给外部应用 -->
     <cache-path name="cache" path="." />
     <cache-path name="shared_files" path="shared_files/" />
