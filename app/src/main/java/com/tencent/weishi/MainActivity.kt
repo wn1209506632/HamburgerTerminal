@@ -83,8 +83,8 @@ class MainActivity : ComponentActivity() {
         
         setContent {
             val appSettings = remember { AppSettings(applicationContext) }
-            var darkTheme by remember { mutableStateOf(appSettings.useDarkTheme) }
-            MiniDualFileTheme(useDarkTheme = darkTheme) {
+            var useDarkTheme by remember { mutableStateOf(appSettings.useDarkTheme) }
+            MiniDualFileTheme(useDarkTheme = useDarkTheme) {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     val navController = rememberNavController()
                     val vm: DualPaneViewModel = viewModel()
@@ -181,10 +181,9 @@ class MainActivity : ComponentActivity() {
                                 vm = vm,
                                 settings = appSettings,
                                 terminalPrefs = terminalPrefs,
-                                darkTheme = darkTheme,
                                 onDarkThemeChange = {
                                     appSettings.useDarkTheme = it
-                                    darkTheme = it
+                                    useDarkTheme = it
                                 },
                                 onOpenTerminal = { cwd, script, runAsRoot, extensionEnv ->
                                     val s = script ?: ""

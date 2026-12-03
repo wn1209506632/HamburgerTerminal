@@ -29,6 +29,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -53,20 +54,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.style.TextOverflow
 import com.tencent.weishi.core.res.R
 import com.tencent.weishi.core.root.RootShell
-import com.tencent.weishi.designsystem.MtDivider
-import com.tencent.weishi.designsystem.MtFolderAccent
-import com.tencent.weishi.designsystem.MtLightBackground
-import com.tencent.weishi.designsystem.MtLightDivider
-import com.tencent.weishi.designsystem.MtLightFolderAccent
-import com.tencent.weishi.designsystem.MtLightOnSurface
+import com.tencent.weishi.designsystem.appColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import com.tencent.weishi.designsystem.MtLightSecondary
-import com.tencent.weishi.designsystem.MtPaneBackground
-import com.tencent.weishi.designsystem.MtSelectedOverlay
-import com.tencent.weishi.designsystem.MtTextPrimary
-import com.tencent.weishi.designsystem.MtTextSecondary
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.sqrt
@@ -129,7 +120,6 @@ internal fun FilePane(
     items: List<ListedItem>,
     listLoading: Boolean = false,
     listState: LazyListState,
-    darkTheme: Boolean,
     paneDivider: Color,
     onActivate: () -> Unit,
     onChangeDir: (File) -> Unit,
@@ -148,12 +138,14 @@ internal fun FilePane(
     val coroutineScope = rememberCoroutineScope()
     val selection = vm.selection(paneIndex)
     val isActive = vm.activePane == paneIndex
-    val titleColor = if (darkTheme) MtTextPrimary else MtLightOnSurface
-    val fgSub = if (darkTheme) MtTextSecondary else MtLightSecondary
-    val paneCol = if (darkTheme) MtPaneBackground else MtLightBackground
-    val accentCol = if (darkTheme) MtFolderAccent else MtLightFolderAccent
-    val selectedOverlay = if (darkTheme) MtSelectedOverlay else MtLightFolderAccent.copy(alpha = 0.25f)
-    val rowDivider = if (darkTheme) MtDivider.copy(alpha = 0.35f) else MtLightDivider.copy(alpha = 0.6f)
+    // P2-b：深浅切换只在 MiniDualFileTheme 里发生，组件只读语义令牌
+    val c = MaterialTheme.appColors
+    val titleColor = c.textPrimary
+    val fgSub = c.textSecondary
+    val paneCol = c.paneBackground
+    val accentCol = c.accent
+    val selectedOverlay = c.hover
+    val rowDivider = c.outlineVariant
 
     val displayedItems = remember(currentDir, items) {
         val p = currentDir.parentFile
@@ -193,17 +185,13 @@ internal fun FilePane(
         browseZip = null
     }
 
-    val paneBackdrop = remember(isActive, darkTheme, paneCol) {
+    val paneBackdrop = remember(isActive, paneCol, c.inactivePaneTint) {
         if (isActive) {
             // 活动栏：正常亮度
             paneCol
         } else {
-            // 非活动栏：变暗
-            if (darkTheme) {
-                Color(0xFF1A1A1A) // 深色主题下更暗
-            } else {
-                Color(0xFFD0D0D0) // 浅色主题下变灰
-            }
+            // 非活动栏：1 档微差底色（状态由活动栏顶边 accent 承担，不再整栏压暗）
+            c.inactivePaneTint
         }
     }
 
@@ -245,7 +233,6 @@ internal fun FilePane(
                     paneIndex = paneIndex,
                     vm = vm,
                     extractToDir = currentDir,
-                    darkTheme = darkTheme,
                     paneDivider = paneDivider,
                     onDismiss = { browseZip = null },
                     onTransferred = onRefresh,
@@ -307,9 +294,10 @@ internal fun FilePane(
                     }
                     
                     // 计算背景色：按压态 > 选中态 > 透明
+                    // P2-a：选中态是实色容器（不再靠 alpha 叠加），状态语义由左侧 accent 条承担
                     val backgroundColor = when {
-                        isPressed -> selectedOverlay.copy(alpha = if (darkTheme) 0.6f else 0.3f)
-                        selected -> accentCol.copy(alpha = if (darkTheme) 0.18f else 0.15f)
+                        isPressed -> selectedOverlay
+                        selected -> c.selectedContainer
                         else -> Color.Transparent
                     }
 
@@ -353,7 +341,7 @@ internal fun FilePane(
                                 placementSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)
                             )
                             .background(
-                                color = if (selected) accentCol.copy(alpha = if (darkTheme) 0.18f else 0.15f) else Color.Transparent,
+                                color = if (selected) c.selectedContainer else Color.Transparent,
                                 shape = RoundedCornerShape(8.dp)
                             )
                     ) {

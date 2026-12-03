@@ -28,6 +28,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -49,71 +50,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tencent.weishi.core.res.R
 import com.tencent.weishi.core.prefs.AppSettings
-import com.tencent.weishi.designsystem.MtFolderAccent
-import com.tencent.weishi.designsystem.MtLightBackground
-import com.tencent.weishi.designsystem.MtLightFolderAccent
-import com.tencent.weishi.designsystem.MtLightOnSurface
-import com.tencent.weishi.designsystem.MtLightSecondary
-import com.tencent.weishi.designsystem.MtLightSurface
-import com.tencent.weishi.designsystem.MtLightTopBar
-import com.tencent.weishi.designsystem.MtLightDivider
-import com.tencent.weishi.designsystem.MtPaneBackground
-import com.tencent.weishi.designsystem.MtPaneSurface
-import com.tencent.weishi.designsystem.MtSelectedOverlay
-import com.tencent.weishi.designsystem.MtSurfaceVariant
-import com.tencent.weishi.designsystem.MtTextPrimary
-import com.tencent.weishi.designsystem.MtTextSecondary
-import com.tencent.weishi.designsystem.MtTopBar
+import com.tencent.weishi.designsystem.appColors
 import androidx.core.graphics.drawable.toBitmap
-
-// ── 侧栏颜色适配层 ──────────────────────────────────────────────
-
-private data class SidebarColors(
-    val background: Color,
-    val surface: Color,
-    val headerBg: Color,
-    val iconCircleBg: Color,
-    val iconText: Color,
-    val titleText: Color,
-    val subtitleText: Color,
-    val rowHover: Color,
-    val divider: Color,
-    val progressTrack: Color,
-    val progressFill: Color,
-    val accent: Color,
-    val footerText: Color,
-)
-
-@Composable
-private fun sidebarColors(darkTheme: Boolean): SidebarColors = if (darkTheme) SidebarColors(
-    background     = MtPaneBackground.copy(alpha = 0.88f),
-    surface        = MtPaneSurface,
-    headerBg       = MtTopBar.copy(alpha = 0.88f),
-    iconCircleBg   = MtSurfaceVariant,
-    iconText       = MtTextPrimary,
-    titleText      = MtTextPrimary,
-    subtitleText   = MtTextSecondary,
-    rowHover       = MtSelectedOverlay,
-    divider        = MtSurfaceVariant,
-    progressTrack  = MtSurfaceVariant,
-    progressFill   = MtFolderAccent,
-    accent         = MtFolderAccent,
-    footerText     = MtTextSecondary,
-) else SidebarColors(
-    background     = MtLightBackground.copy(alpha = 0.88f),
-    surface        = MtLightSurface,
-    headerBg       = MtLightTopBar.copy(alpha = 0.88f),
-    iconCircleBg   = Color(0xFFE6E9EF),
-    iconText       = MtLightOnSurface,
-    titleText      = MtLightOnSurface,
-    subtitleText   = MtLightSecondary,
-    rowHover       = Color(0xFFDCE0E8).copy(alpha = 0.5f),
-    divider        = MtLightDivider,
-    progressTrack  = Color(0xFFE6E9EF),
-    progressFill   = MtLightFolderAccent,
-    accent         = MtLightFolderAccent,
-    footerText     = MtLightSecondary,
-)
 
 // ── 主组件 ──────────────────────────────────────────────────────
 
@@ -123,7 +61,6 @@ private fun sidebarColors(darkTheme: Boolean): SidebarColors = if (darkTheme) Si
 @Composable
 internal fun MtSideDrawerContent(
     settings: AppSettings,
-    darkTheme: Boolean,
     onDarkThemeChange: (Boolean) -> Unit,
     onNavigateInternal: () -> Unit,
     onNavigateRoot: () -> Unit,
@@ -136,7 +73,11 @@ internal fun MtSideDrawerContent(
     onNavigateToDfm: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val sc = sidebarColors(darkTheme)
+    // P2-b：深浅切换在 MiniDualFileTheme 里完成，侧栏只读语义令牌
+    val c = MaterialTheme.appColors
+    // 抽屉整体略透（0.88）保留原观感；色值由语义层按主题下发
+    val drawerBg = c.paneBackground.copy(alpha = 0.88f)
+    val headerBg = c.chrome.copy(alpha = 0.88f)
     var localOpen by remember { mutableStateOf(true) }
     var toolsOpen by remember { mutableStateOf(true) }
     var menuOpen by remember { mutableStateOf(false) }
@@ -157,14 +98,14 @@ internal fun MtSideDrawerContent(
             .fillMaxHeight()
             .widthIn(max = 420.dp)
             .fillMaxWidth()
-            .background(sc.background)
+            .background(drawerBg)
             .verticalScroll(rememberScrollState())
     ) {
         // ── Header ──
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(sc.headerBg)
+                .background(headerBg)
                 .padding(horizontal = 12.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -182,29 +123,31 @@ internal fun MtSideDrawerContent(
                     modifier = Modifier
                         .size(40.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(sc.accent.copy(alpha = 0.15f)),
+                        .background(c.accent.copy(alpha = 0.15f)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("App", color = sc.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Text("App", color = c.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Text(
                     stringResource(R.string.app_name),
-                    color = sc.titleText,
+                    color = c.textPrimary,
                     fontSize = 17.sp,
                     fontWeight = FontWeight.Medium
                 )
             }
             IconButton(onClick = {
-                onDarkThemeChange(!darkTheme)
-                settings.useDarkTheme = !darkTheme
+                // 先读出目标值再写：两处都写同一个 pref，直接内联两次取反会互相踩
+                val next = !settings.useDarkTheme
+                settings.useDarkTheme = next
+                onDarkThemeChange(next)
             }) {
-                Text("\u263E", color = sc.titleText, fontSize = 20.sp)
+                Text("\u263E", color = c.textPrimary, fontSize = 20.sp)
             }
             Box {
                 IconButton(onClick = { menuOpen = true }) {
-                    Icon(Icons.Default.MoreVert, contentDescription = null, tint = sc.titleText)
+                    Icon(Icons.Default.MoreVert, contentDescription = null, tint = c.textPrimary)
                 }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                     DropdownMenuItem(
@@ -237,7 +180,7 @@ internal fun MtSideDrawerContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(1.dp)
-                .background(sc.divider.copy(alpha = 0.3f))
+                .background(c.divider.copy(alpha = 0.3f))
         )
 
         // ── Body ──
@@ -248,7 +191,6 @@ internal fun MtSideDrawerContent(
                 title = stringResource(R.string.drawer_section_local),
                 expanded = localOpen,
                 onToggle = { localOpen = !localOpen },
-                sc = sc
             )
             if (localOpen) {
                 Column(
@@ -256,7 +198,7 @@ internal fun MtSideDrawerContent(
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(sc.surface)
+                        .background(c.paneSurface)
                 ) {
                     MtStorageRow(
                         title = stringResource(R.string.drawer_root),
@@ -266,7 +208,6 @@ internal fun MtSideDrawerContent(
                         ratio = rootVol?.ratio ?: 0f,
                         circleLabel = "R",
                         onClick = onNavigateRoot,
-                        sc = sc
                     )
                     MtStorageRow(
                         title = stringResource(R.string.drawer_internal_storage),
@@ -276,7 +217,6 @@ internal fun MtSideDrawerContent(
                         ratio = internalVol?.ratio ?: 0f,
                         circleLabel = "I",
                         onClick = onNavigateInternal,
-                        sc = sc
                     )
                 }
             }
@@ -288,7 +228,6 @@ internal fun MtSideDrawerContent(
                 title = stringResource(R.string.drawer_section_tools),
                 expanded = toolsOpen,
                 onToggle = { toolsOpen = !toolsOpen },
-                sc = sc
             )
             if (toolsOpen) {
                 Column(
@@ -296,25 +235,22 @@ internal fun MtSideDrawerContent(
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(sc.surface)
+                        .background(c.paneSurface)
                 ) {
                     MtToolRow(
                         title = stringResource(R.string.drawer_apk_extract),
                         glyph = "\u25A3",
                         onClick = onApkExtract,
-                        sc = sc
                     )
                     MtToolRow(
                         title = stringResource(R.string.drawer_terminal),
                         glyph = ">",
                         onClick = onTerminal,
-                        sc = sc
                     )
                     MtToolRow(
                         title = "dfm\u4E0B\u53D1",
                         glyph = "D",
                         onClick = onNavigateToDfm,
-                        sc = sc
                     )
                     MtToolRow(
                         title = "\u6700\u65B0\u53D1\u5E03\u5730\u5740",
@@ -334,7 +270,6 @@ internal fun MtSideDrawerContent(
                                 ).show()
                             }
                         },
-                        sc = sc
                     )
                     MtToolRow(
                         title = "\u52A0\u5165QQ\u7FA4\u804A",
@@ -354,7 +289,6 @@ internal fun MtSideDrawerContent(
                                 ).show()
                             }
                         },
-                        sc = sc
                     )
                 }
             }
@@ -366,7 +300,7 @@ internal fun MtSideDrawerContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = 16.dp),
-                color = sc.footerText,
+                color = c.textSecondary,
                 fontSize = 12.sp,
                 textAlign = TextAlign.Center
             )
@@ -380,9 +314,9 @@ internal fun MtSideDrawerContent(
 private fun SectionHeader(
     title: String,
     expanded: Boolean,
-    onToggle: () -> Unit,
-    sc: SidebarColors
+    onToggle: () -> Unit
 ) {
+    val c = MaterialTheme.appColors
     val rotation by animateFloatAsState(if (expanded) 90f else 0f, label = "sectionChevron")
     Row(
         modifier = Modifier
@@ -399,11 +333,11 @@ private fun SectionHeader(
                 .width(4.dp)
                 .height(18.dp)
                 .clip(RoundedCornerShape(2.dp))
-                .background(if (expanded) sc.accent else Color.Transparent)
+                .background(if (expanded) c.accent else Color.Transparent)
         )
         Text(
             text = title,
-            color = sc.titleText,
+            color = c.textPrimary,
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.weight(1f)
@@ -411,7 +345,7 @@ private fun SectionHeader(
         Icon(
             imageVector = Icons.Default.KeyboardArrowDown,
             contentDescription = null,
-            tint = sc.subtitleText,
+            tint = c.textSecondary,
             modifier = Modifier
                 .size(18.dp)
                 .rotate(rotation - 90f)
@@ -427,16 +361,16 @@ private fun MtStorageRow(
     subtitle: String,
     ratio: Float,
     circleLabel: String,
-    onClick: () -> Unit,
-    sc: SidebarColors
+    onClick: () -> Unit
 ) {
+    val c = MaterialTheme.appColors
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
-            .background(if (isPressed) sc.rowHover else Color.Transparent)
+            .background(if (isPressed) c.hover else Color.Transparent)
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -445,22 +379,22 @@ private fun MtStorageRow(
             modifier = Modifier
                 .size(40.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(sc.iconCircleBg),
+                .background(c.surfaceContainer),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = circleLabel,
-                color = sc.accent,
+                color = c.accent,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold
             )
         }
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
-            Text(title, color = sc.titleText, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text(title, color = c.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(6.dp))
-            SidebarProgressBar(fraction = ratio.coerceIn(0f, 1f), sc = sc)
+            SidebarProgressBar(fraction = ratio.coerceIn(0f, 1f))
             Spacer(Modifier.height(4.dp))
-            Text(subtitle, color = sc.subtitleText, fontSize = 11.sp)
+            Text(subtitle, color = c.textSecondary, fontSize = 11.sp)
         }
     }
 }
@@ -471,16 +405,16 @@ private fun MtStorageRow(
 private fun MtToolRow(
     title: String,
     glyph: String,
-    onClick: () -> Unit,
-    sc: SidebarColors
+    onClick: () -> Unit
 ) {
+    val c = MaterialTheme.appColors
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
-            .background(if (isPressed) sc.rowHover else Color.Transparent)
+            .background(if (isPressed) c.hover else Color.Transparent)
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -489,15 +423,15 @@ private fun MtToolRow(
             modifier = Modifier
                 .size(40.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(sc.iconCircleBg),
+                .background(c.surfaceContainer),
             contentAlignment = Alignment.Center
         ) {
-            Text(text = glyph, color = sc.accent, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text(text = glyph, color = c.accent, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
         }
         Text(
             title,
             modifier = Modifier.padding(start = 12.dp),
-            color = sc.titleText,
+            color = c.textPrimary,
             fontSize = 14.sp
         )
     }
@@ -508,22 +442,22 @@ private fun MtToolRow(
 @Composable
 private fun SidebarProgressBar(
     fraction: Float,
-    sc: SidebarColors,
     modifier: Modifier = Modifier
 ) {
+    val c = MaterialTheme.appColors
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(4.dp)
             .clip(RoundedCornerShape(2.dp))
-            .background(sc.progressTrack)
+            .background(c.surfaceContainer)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxHeight()
                 .fillMaxWidth(fraction)
                 .clip(RoundedCornerShape(2.dp))
-                .background(sc.progressFill)
+                .background(c.accent)
         )
     }
 }

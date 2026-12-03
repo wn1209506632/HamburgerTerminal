@@ -83,20 +83,7 @@ import com.tencent.weishi.core.res.R
 import com.tencent.weishi.core.prefs.AppSettings
 import com.tencent.weishi.core.root.RootShell
 import com.tencent.weishi.core.prefs.TerminalPrefs
-import com.tencent.weishi.designsystem.MtDivider
-import com.tencent.weishi.designsystem.MtFolderAccent
-import com.tencent.weishi.designsystem.MtLightBackground
-import com.tencent.weishi.designsystem.MtLightDivider
-import com.tencent.weishi.designsystem.MtLightFolderAccent
-import com.tencent.weishi.designsystem.MtLightOnSurface
-import com.tencent.weishi.designsystem.MtLightSecondary
-import com.tencent.weishi.designsystem.MtLightSurface
-import com.tencent.weishi.designsystem.MtLightTopBar
-import com.tencent.weishi.designsystem.MtPaneBackground
-import com.tencent.weishi.designsystem.MtSelectedOverlay
-import com.tencent.weishi.designsystem.MtTextPrimary
-import com.tencent.weishi.designsystem.MtTextSecondary
-import com.tencent.weishi.designsystem.MtTopBar
+import com.tencent.weishi.designsystem.appColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
@@ -115,7 +102,6 @@ fun DualPaneFileScreen(
     vm: DualPaneViewModel,
     settings: AppSettings,
     terminalPrefs: TerminalPrefs,
-    darkTheme: Boolean,
     onDarkThemeChange: (Boolean) -> Unit,
     onOpenTerminal: (cwd: String, scriptPath: String?, runAsRoot: Boolean, extensionEnv: Boolean) -> Unit,
     onRequestStorageAccess: () -> Unit = {},
@@ -129,13 +115,15 @@ fun DualPaneFileScreen(
     // ── 文件变化监听 ──
     val fileWatcher = remember { FileWatcher(scope) }
 
-    val barBg = if (darkTheme) MtTopBar.copy(alpha = 0.88f) else MtLightTopBar.copy(alpha = 0.88f)
-    val bottomBarBg = if (darkTheme) MtTopBar.copy(alpha = 0.85f) else MtLightSurface.copy(alpha = 0.85f)
-    val bottomIconTint = if (darkTheme) MtTextPrimary else MtLightOnSurface
-    val paneBg = if (darkTheme) MtPaneBackground else MtLightBackground
-    val onBar = if (darkTheme) MtTextPrimary else MtLightOnSurface
-    val subBar = if (darkTheme) MtTextSecondary else MtLightSecondary
-    val paneDivider = if (darkTheme) MtDivider else MtLightDivider
+    // P2-b：深浅切换只在 MiniDualFileTheme 里发生（LocalAppColors 下发），组件只读语义令牌
+    val c = MaterialTheme.appColors
+    val barBg = c.chrome.copy(alpha = 0.88f)
+    val bottomBarBg = c.chrome.copy(alpha = 0.85f)
+    val bottomIconTint = c.textPrimary
+    val paneBg = c.paneBackground
+    val onBar = c.textPrimary
+    val subBar = c.textSecondary
+    val paneDivider = c.divider
 
     var dialogPickCreate by remember { mutableStateOf<Int?>(null) }
     var dialogCreateName by remember { mutableStateOf<Pair<Int, CreateKind>?>(null) }
@@ -354,7 +342,6 @@ fun DualPaneFileScreen(
             MtSideDrawerContent(
                 modifier = Modifier.fillMaxHeight(),
                 settings = settings,
-                darkTheme = darkTheme,
                 onDarkThemeChange = onDarkThemeChange,
                 onNavigateInternal = {
                     scope.launch {
@@ -471,7 +458,7 @@ fun DualPaneFileScreen(
                                 .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState())
                                 .background(
-                                    color = if (darkTheme) MtPaneBackground else MtLightBackground,
+                                    color = c.paneBackground,
                                     shape = RoundedCornerShape(10.dp)
                                 )
                                 .combinedClickable(
@@ -566,7 +553,6 @@ fun DualPaneFileScreen(
                 MtBottomNavBar(
                     vm = vm,
                     settings = settings,
-                    darkTheme = darkTheme,
                     background = bottomBarBg,
                     contentTint = bottomIconTint,
                     onExpandSheet = { bottomSheetOpen = true },
@@ -597,7 +583,6 @@ fun DualPaneFileScreen(
                         items = leftFiles,
                         listLoading = leftLoading,
                         listState = leftListState,
-                        darkTheme = darkTheme,
                         paneDivider = paneDivider,
                         onActivate = { vm.selectPane(0) },
                         onChangeDir = { vm.navigatePane(0, it); refresh() },
@@ -622,7 +607,6 @@ fun DualPaneFileScreen(
                         items = rightFiles,
                         listLoading = rightLoading,
                         listState = rightListState,
-                        darkTheme = darkTheme,
                         paneDivider = paneDivider,
                         onActivate = { vm.selectPane(1) },
                         onChangeDir = { vm.navigatePane(1, it); refresh() },
@@ -649,7 +633,6 @@ fun DualPaneFileScreen(
                         items = if (activePane == 0) leftFiles else rightFiles,
                         listLoading = if (activePane == 0) leftLoading else rightLoading,
                         listState = if (activePane == 0) leftListState else rightListState,
-                        darkTheme = darkTheme,
                         paneDivider = paneDivider,
                         onActivate = { vm.selectPane(activePane) },
                         onChangeDir = { vm.navigatePane(activePane, it); refresh() },
@@ -757,7 +740,6 @@ fun DualPaneFileScreen(
         setEditPath = { dialogEditPath = it },
         refresh = { refresh() },
         propsRefreshTick = propsRefreshTick,
-        darkTheme = darkTheme,
         onDarkThemeChange = onDarkThemeChange
     )
 }
@@ -766,7 +748,6 @@ fun DualPaneFileScreen(
 private fun MtBottomNavBar(
     vm: DualPaneViewModel,
     settings: AppSettings,
-    darkTheme: Boolean,
     background: Color,
     contentTint: Color,
     onExpandSheet: () -> Unit,
@@ -774,7 +755,7 @@ private fun MtBottomNavBar(
     onOpenBookmarks: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val accent = if (darkTheme) MtFolderAccent else MtLightFolderAccent
+    val accent = MaterialTheme.appColors.accent
     var recentMenuOpen by remember { mutableStateOf(false) }
 
     Column(

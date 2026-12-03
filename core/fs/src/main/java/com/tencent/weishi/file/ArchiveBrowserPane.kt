@@ -24,6 +24,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -43,11 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tencent.weishi.core.res.R
-import com.tencent.weishi.designsystem.MtFolderAccent
-import com.tencent.weishi.designsystem.MtLightOnSurface
-import com.tencent.weishi.designsystem.MtLightSecondary
-import com.tencent.weishi.designsystem.MtTextPrimary
-import com.tencent.weishi.designsystem.MtTextSecondary
+import com.tencent.weishi.designsystem.appColors
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -59,7 +56,6 @@ fun ArchiveBrowserPane(
     paneIndex: Int,
     vm: DualPaneViewModel,
     extractToDir: File,
-    darkTheme: Boolean,
     paneDivider: Color,
     onDismiss: () -> Unit,
     onTransferred: () -> Unit,
@@ -74,8 +70,9 @@ fun ArchiveBrowserPane(
     var listReloadKey by remember { mutableIntStateOf(0) }
     var selection by remember { mutableStateOf<Set<String>>(emptySet()) }
 
-    val titleColor = if (darkTheme) MtTextPrimary else MtLightOnSurface
-    val subColor = if (darkTheme) MtTextSecondary else MtLightSecondary
+    val c = MaterialTheme.appColors
+    val titleColor = c.textPrimary
+    val subColor = c.textSecondary
     val otherPane = if (paneIndex == 0) 1 else 0
     val otherDir = vm.currentDir(otherPane)
 
@@ -224,7 +221,7 @@ fun ArchiveBrowserPane(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = titleText,
-                    color = MtFolderAccent,
+                    color = c.accent,
                     fontSize = 14.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -248,7 +245,7 @@ fun ArchiveBrowserPane(
         HorizontalDivider(color = paneDivider, thickness = 0.5.dp)
         Text(
             text = hintText,
-            color = if (selection.isNotEmpty()) MtFolderAccent else subColor,
+            color = if (selection.isNotEmpty()) c.accent else subColor,
             fontSize = 11.sp,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
             maxLines = 2
@@ -304,7 +301,7 @@ fun ArchiveBrowserPane(
                                 )
                             )
                             val bg = when {
-                                selected -> Color(0xFF4EC9B0).copy(alpha = if (darkTheme) 0.4f else 0.3f)
+                                selected -> c.selectedContainer
                                 else -> Color.Transparent
                             }
                             Box {
@@ -342,7 +339,7 @@ fun ArchiveBrowserPane(
                                     Column(modifier = Modifier.padding(start = 10.dp).weight(1f)) {
                                         Text(
                                             text = if (isParent) ".." else entry.displayName,
-                                            color = if (entry.isDirectory || isParent) MtFolderAccent else titleColor,
+                                            color = if (entry.isDirectory || isParent) c.accent else titleColor,
                                             fontSize = 14.sp,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
@@ -382,7 +379,7 @@ fun ArchiveBrowserPane(
                                             text = stringResource(R.string.archive_selection_count, selection.size),
                                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                                             fontSize = 12.sp,
-                                            color = MtFolderAccent
+                                            color = c.accent
                                         )
                                     }
                                     DropdownMenuItem(

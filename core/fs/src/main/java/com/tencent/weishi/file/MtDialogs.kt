@@ -40,9 +40,7 @@ import androidx.compose.ui.unit.dp
 import com.tencent.weishi.core.res.R
 import com.tencent.weishi.core.prefs.AppSettings
 import com.tencent.weishi.core.root.RootShell
-import com.tencent.weishi.designsystem.MtFolderAccent
-import com.tencent.weishi.designsystem.MtLightFolderAccent
-import com.tencent.weishi.designsystem.MtTextSecondary
+import com.tencent.weishi.designsystem.appColors
 import java.io.File
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -73,10 +71,11 @@ internal fun MtDialogs(
     setEditPath: (Boolean) -> Unit,
     refresh: () -> Unit,
     propsRefreshTick: Int = 0,
-    darkTheme: Boolean,
     onDarkThemeChange: (Boolean) -> Unit
 ) {
-    val accentCol = if (darkTheme) MtFolderAccent else MtLightFolderAccent
+    // P2-b：组件不再接「是否深色」，取色统一走语义令牌；开关状态读设置本身
+    val c = MaterialTheme.appColors
+    val accentCol = c.accent
 
     dialogPickCreate?.let { pane ->
         AlertDialog(
@@ -220,7 +219,7 @@ internal fun MtDialogs(
                         }
                     }
                     if (marks.isEmpty()) {
-                        Text(stringResource(R.string.clipboard_empty), color = MtTextSecondary)
+                        Text(stringResource(R.string.clipboard_empty), color = c.textSecondary)
                     }
                 }
             },
@@ -297,7 +296,7 @@ internal fun MtDialogs(
                                 style = MaterialTheme.typography.bodyLarge
                             )
                             Switch(
-                                checked = darkTheme,
+                                checked = settings.useDarkTheme,
                                 onCheckedChange = {
                                     onDarkThemeChange(it)
                                     settings.useDarkTheme = it
@@ -338,7 +337,7 @@ internal fun MtDialogs(
                                 Text(
                                     "左右双栏显示，方便文件对比和传输",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MtTextSecondary
+                                    color = c.textSecondary
                                 )
                             }
                         }
@@ -364,7 +363,7 @@ internal fun MtDialogs(
                                 Text(
                                     "单栏全屏显示，更大的浏览空间",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MtTextSecondary
+                                    color = c.textSecondary
                                 )
                             }
                         }
@@ -458,7 +457,7 @@ internal fun MtDialogs(
                                             "• Magisk: /data/adb/magisk/magisk\n" +
                                             "• APatch: /data/adb/ap/bin/su",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = MtTextSecondary,
+                                            color = c.textSecondary,
                                             modifier = Modifier.padding(bottom = 12.dp)
                                         )
                                         OutlinedTextField(
@@ -612,7 +611,7 @@ internal fun MtDialogs(
                             FileIoUtils.formatDisplayTime(file.lastModified())
                         )
                     )
-                    statLine?.let { Text(it, color = MtTextSecondary, style = MaterialTheme.typography.bodySmall) }
+                    statLine?.let { Text(it, color = c.textSecondary, style = MaterialTheme.typography.bodySmall) }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),

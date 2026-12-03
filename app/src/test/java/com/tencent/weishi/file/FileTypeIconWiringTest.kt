@@ -95,7 +95,7 @@ class FileTypeIconWiringTest {
     }
 
     @Test
-    fun darkThemeStillUsesDarkPalette() {
+    fun darkPaletteStillApplies() {
         val tints = captureTints(useDarkTheme = true)
         val mismatched = samples.mapNotNull { (name, field) ->
             val expected = field(MtDarkFileTypeColors)
