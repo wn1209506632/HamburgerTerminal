@@ -53,4 +53,14 @@ dependencies {
     implementation("androidx.compose.material:material-icons-core")
     // TerminalScreen 用 delay / withContext / Dispatchers
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+
+    // P4：真 PTY。Termux 的 terminal-emulator（TerminalSession + JNI forkpty）与
+    // terminal-view（TerminalView + TerminalRenderer），JitPack 源码构建，AAR 自带
+    // armeabi-v7a/arm64-v8a/x86/x86_64 四套 libtermux.so，无需本机 NDK。
+    // terminal-view 的 POM 已传递依赖 terminal-emulator，这里显式写死两条便于版本对齐。
+    implementation("com.termux.termux-app:terminal-emulator:0.118.0")
+    implementation("com.termux.termux-app:terminal-view:0.118.0")
+    // ！！！禁止加 com.google.guava:listenablefuture:9999.0-empty-to-avoid-conflict-with-guava ！！！
+    // 它是空包，会顶掉 androidx 依赖的 com.google.guava:listenablefuture:1.0，
+    // 实测启动 6 秒后 ProfileInstaller 抛 NoClassDefFoundError: AbstractResolvableFuture，整进程崩。
 }
