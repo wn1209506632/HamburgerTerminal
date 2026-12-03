@@ -63,6 +63,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -185,13 +186,20 @@ fun DualPaneFileScreen(
             }
     }
 
-    // FileWatcher 生命周期：随目录变化重启
+    // FileWatcher 生命周期：两栏各一路监听，目录变化时整体重建。
+    // 不能再逐栏「先停后起」：旧 startWatching 内部第一行就是 stopWatching，
+    // 第二栏调用时会把第一栏刚建好的 observer 全停掉（表现就是只有一栏会自动刷新）。
+    // addWatch 内部按绝对路径去重，所以两栏停在同一目录时**只会有一个** observer。
     LaunchedEffect(vm.leftDir.absolutePath, vm.rightDir.absolutePath) {
-        fileWatcher.stopWatching()
-        fileWatcher.startWatching(vm.leftDir)
-        if (vm.rightDir.absolutePath != vm.leftDir.absolutePath) {
-            fileWatcher.startWatching(vm.rightDir)
-        }
+        fileWatcher.stopAllWatching()
+        fileWatcher.addWatch(vm.leftDir)
+        fileWatcher.addWatch(vm.rightDir)
+    }
+
+    // 界面销毁时释放 observer / 轮询协程：remember { FileWatcher(...) } 不会自动清理，
+    // 否则退出页面后 observer 仍挂在 inotify 上，继续往 FileChangeBus 推事件。
+    DisposableEffect(Unit) {
+        onDispose { fileWatcher.stopAllWatching() }
     }
 
     fun refresh() {
@@ -201,6 +209,32 @@ fun DualPaneFileScreen(
         tick++
         propsRefreshTick++
         vm.requestRefresh()  // 确保 LaunchedEffect 重新触发
+    }
+
+    /**
+     * 双栏之间复制 / 移动。
+     *
+     * 为什么先做一次 checkCopyTarget：把「源复制到自己的子目录」和「复制到自己身上」这两类操作
+     * 在真正写盘之前就拦住，并给出具体原因。前者会无限嵌套直到 StackOverflowError，
+     * 后者会先打开输出流把源文件截断成 0 字节——都是不可逆的数据丢失，不能只报「操作失败」。
+     */
+    fun transferToOtherPane(file: File, copy: Boolean, dst: File) {
+        val rejectReason = FileIoUtils.checkCopyTarget(file, dst)
+        if (rejectReason != null) {
+            Toast.makeText(context, rejectReason, Toast.LENGTH_LONG).show()
+            return
+        }
+        val ok = try {
+            if (copy) RootAwareFileOps.copyRecursive(file, dst)
+            else RootAwareFileOps.moveRecursive(file, dst)
+        } catch (e: FileIoUtils.CopyRejectedException) {
+            // 兜底：RootAwareFileOps 现在会 catch 掉异常返回 false，万一以后改回直接抛，
+            // 也不能让「拒绝了什么」这个信息退化成通用的「操作失败」
+            Toast.makeText(context, e.message ?: "目标非法", Toast.LENGTH_LONG).show()
+            return
+        }
+        Toast.makeText(context, if (ok) R.string.done else R.string.error_generic, Toast.LENGTH_SHORT).show()
+        refresh()
     }
     val CACHE_DURATION_MS = 3000L // 3秒缓存有效期（缩短以更快反映文件变更）
     val MAX_CACHE_SIZE = 30 // 最多缓存30个目录
@@ -575,15 +609,7 @@ fun DualPaneFileScreen(
                         onCompressFiles = { compressDialogFiles = it },
                         onExtractArchive = { extractDialogFile = it },
                         onTransferToOther = { file, copy ->
-                            val otherPane = 1
-                            val dst = vm.currentDir(otherPane)
-                            val ok = if (copy) {
-                                RootAwareFileOps.copyRecursive(file, dst)
-                            } else {
-                                RootAwareFileOps.moveRecursive(file, dst)
-                            }
-                            Toast.makeText(context, if (ok) R.string.done else R.string.error_generic, Toast.LENGTH_SHORT).show()
-                            refresh()
+                            transferToOtherPane(file, copy, vm.currentDir(1))
                         },
                         onRequestRunScript = { scriptRunDialogFile = it },
                         modifier = Modifier.weight(1f).fillMaxHeight()
@@ -608,15 +634,7 @@ fun DualPaneFileScreen(
                         onCompressFiles = { compressDialogFiles = it },
                         onExtractArchive = { extractDialogFile = it },
                         onTransferToOther = { file, copy ->
-                            val otherPane = 0
-                            val dst = vm.currentDir(otherPane)
-                            val ok = if (copy) {
-                                RootAwareFileOps.copyRecursive(file, dst)
-                            } else {
-                                RootAwareFileOps.moveRecursive(file, dst)
-                            }
-                            Toast.makeText(context, if (ok) R.string.done else R.string.error_generic, Toast.LENGTH_SHORT).show()
-                            refresh()
+                            transferToOtherPane(file, copy, vm.currentDir(0))
                         },
                         onRequestRunScript = { scriptRunDialogFile = it },
                         modifier = Modifier.weight(1f).fillMaxHeight()
@@ -643,15 +661,7 @@ fun DualPaneFileScreen(
                         onCompressFiles = { compressDialogFiles = it },
                         onExtractArchive = { extractDialogFile = it },
                         onTransferToOther = { file, copy ->
-                            val otherPane = if (activePane == 0) 1 else 0
-                            val dst = vm.currentDir(otherPane)
-                            val ok = if (copy) {
-                                RootAwareFileOps.copyRecursive(file, dst)
-                            } else {
-                                RootAwareFileOps.moveRecursive(file, dst)
-                            }
-                            Toast.makeText(context, if (ok) R.string.done else R.string.error_generic, Toast.LENGTH_SHORT).show()
-                            refresh()
+                            transferToOtherPane(file, copy, vm.currentDir(if (activePane == 0) 1 else 0))
                         },
                         onRequestRunScript = { scriptRunDialogFile = it },
                         modifier = Modifier.fillMaxSize()

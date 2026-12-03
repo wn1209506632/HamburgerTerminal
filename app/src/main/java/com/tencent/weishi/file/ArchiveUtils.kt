@@ -484,6 +484,35 @@ object ArchiveUtils {
         RootShell.execSu("rm -rf $q 2>&1", 15_000L)
     }
 
+    /**
+     * 读取当前 SELinux 强制状态（"Enforcing" / "Permissive"）；取不到返回 null。
+     * 仅供 Tier3 前后对照使用，不能拿来做业务判断。
+     */
+    private fun readSelinuxEnforceState(): String? {
+        return try {
+            val r = RootShell.execSu("getenforce 2>/dev/null", 5_000L)
+            r.stdout.trim().lineSequence().firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * 把 SELinux 状态恢复成 [before]。
+     *
+     * 为什么还要在 Kotlin 侧兜底：Tier3 的 shell 内已经有 setenforce 恢复语句，但 execSu 超时会
+     * process.destroyForcibly()，su shell 被 SIGKILL 时任何 shell 内清理都不会执行。
+     * 这里再读一次真实状态，只在「确实被改成了别的值」时才写回，避免无意义地改动用户设置。
+     */
+    private fun restoreSelinuxEnforceState(before: String?) {
+        if (before == null) return
+        val now = readSelinuxEnforceState() ?: return
+        if (now.equals(before, ignoreCase = true)) return
+        val q = RootShell.shellSingleQuote(before)
+        RootShell.execSu("setenforce $q 2>/dev/null", 5_000L)
+        AppLog.w(TAG, "SELinux enforce state restored: $now -> $before")
+    }
+
     // ======================== /data/adb 四层专用解压链路 ========================
 
     /**
@@ -566,6 +595,13 @@ object ArchiveUtils {
             val binQ = RootShell.shellSingleQuote(bin)
 
             // 构造 unzip 命令（全量 or 指定条目）
+            //
+            // 注意：本串**不允许出现 exit**。Tier3 会把它内嵌进
+            //   `setenforce 0; { 本串 }; rc=$?; setenforce 恢复; exit $rc`
+            // 内层一旦 exit，su shell 会在「恢复 SELinux」之前结束，设备就永久停在 permissive。
+            // 需要在收尾时清掉临时列表文件又要保留返回码，就用
+            //   `rc=$?; rm -f $list; [ $rc -eq 0 ]`
+            // 把状态收敛成 0/1 作为最后一条命令的退出码，而不是 exit。
             val unzipCmd = if (entriesOnly && selectionPaths.isNotEmpty()) {
                 // 写入文件列表到临时文件，用 unzip -l @listfile 方式
                 val listFile = java.io.File("/data/local/tmp/",
@@ -575,8 +611,10 @@ object ArchiveUtils {
                 val pathsContent = selectionPaths.joinToString("\n")
                 val writeListCmd = "printf '%s' '${pathsContent.replace("'", "'\\''")}' > $listQ"
                 RootShell.execSu(writeListCmd, 5_000L)
+                // 用 ';' 而不是 '&&' 串收尾：即使 mkdir/cd 失败，rc 也一定被赋值，
+                // 临时列表文件也一定会被删掉，不留垃圾
                 "mkdir -p $targetQ && cd $targetQ && $binQ -o $workQ -l @${listQ} 2>&1; " +
-                    "rc=\$?; rm -f $listQ; exit \$rc"
+                    "rc=\$?; rm -f $listQ; [ \$rc -eq 0 ]"
             } else {
                 "mkdir -p $targetQ && $binQ -o $workQ -d $targetQ 2>&1"
             }
@@ -604,14 +642,31 @@ object ArchiveUtils {
             }
 
             // ═══ Tier3：setenforce 0 临时宽容 + 重试 ═══
+            //
+            // 命令结构（顺序即安全性，任何一步都不能调换）：
+            //   1) orig=$(getenforce)     先记下原始状态
+            //   2) setenforce 0           临时放宽
+            //   3) { 解压命令 }            花括号包住，保证 $? 就是解压的返回码
+            //   4) rc=$?                  立刻取值（后面的恢复命令会覆盖 $?）
+            //   5) setenforce "$orig"     恢复，必须排在 exit 之前
+            //   6) exit $rc               全串唯一的 exit
+            // 旧版本把 `exit $rc` 塞在 unzip 命令尾部，exit 会直接结束 su shell，
+            // 第 5 步永远执行不到 → 设备停在 permissive（SELinux 全局被削弱）。
             AppLog.i(TAG, "AdbRestricted Tier3: setenforce 0 + retry")
+            val enforceBefore = readSelinuxEnforceState()
             val tier3Cmd = "orig_enforce=\$(getenforce 2>/dev/null); " +
                 "setenforce 0 2>/dev/null; " +
-                "$unzipCmd; " +
+                "{ $unzipCmd; }; " +
                 "rc=\$?; " +
-                "if [ -n \"\$orig_enforce\" ]; then setenforce \$orig_enforce 2>/dev/null; fi; " +
+                "[ -n \"\$orig_enforce\" ] && setenforce \"\$orig_enforce\" 2>/dev/null; " +
                 "exit \$rc"
-            val tier3 = RootShell.execSu(tier3Cmd, 120_000L)
+            val tier3 = try {
+                RootShell.execSu(tier3Cmd, 120_000L)
+            } finally {
+                // su shell 被超时 destroyForcibly() 杀掉时，shell 内的恢复语句也不会执行，
+                // 所以这里再按真实状态核对一次（只在不一致时写回）
+                restoreSelinuxEnforceState(enforceBefore)
+            }
             if (tier3.exitCode == 0) {
                 AppLog.i(TAG, "AdbRestricted Tier3 succeeded (after setenforce 0)")
                 return@withContext true

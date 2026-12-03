@@ -290,7 +290,11 @@ object FileLister {
                 sortAscending = settings.sortAscending
             )
 
-            if (!nativeEntries.isNullOrEmpty()) {
+            // 注意：null 与 empty 语义必须分开，不能再用 isNullOrEmpty 合并判断。
+            // null  = native 扫描失败（库没加载 / opendir 失败），才需要回退 root；
+            // empty = 目录确实是空的（或全被 showHidden/nameFilter 过滤掉），属于正常结果。
+            // 旧代码把两者混为一谈，导致打开任意空文件夹都会掉进 su 回退 → 每次都弹 root 授权。
+            if (nativeEntries != null) {
                 return nativeEntries.map { e ->
                     ListedItem(
                         file = File(dir, e.name),
@@ -302,7 +306,8 @@ object FileLister {
                 }
             }
 
-            // 2) Native 失败 → 回退 root shell 列目录
+            // 2) 仅 native 返回 null（真失败）时 → 回退 root shell 列目录
+            AppLog.w(TAG, "Native scan returned null, fallback to root: $path")
             val rootEntries = com.tencent.weishi.root.RootShell.listDirEntriesAsRoot(path)
             if (rootEntries.isNotEmpty()) {
                 val items = rootEntries.map { e ->
@@ -331,7 +336,9 @@ object FileLister {
         return try {
             // 1) 优先 native C++ 扫描
             val nativeEntries = NativeFileScanner.scanDirectory(path)
-            if (!nativeEntries.isNullOrEmpty()) {
+            // null = 扫描失败，empty = 真空目录。这里同样不能用 isNullOrEmpty 合并，
+            // 否则空目录会被当成失败，走 root 回退（缓存路径 listSortedAsync 也会调用本方法）。
+            if (nativeEntries != null) {
                 return nativeEntries.map { e ->
                     ListedItem(
                         file = File(dir, e.name),
@@ -343,7 +350,8 @@ object FileLister {
                 }
             }
 
-            // 2) Native 失败 → 回退 root shell
+            // 2) 仅 native 返回 null 时 → 回退 root shell
+            AppLog.w(TAG, "Native scan (raw) returned null, fallback to root: $path")
             val rootEntries = com.tencent.weishi.root.RootShell.listDirEntriesAsRoot(path)
             if (rootEntries.isNotEmpty()) {
                 return rootEntries.map { e ->
