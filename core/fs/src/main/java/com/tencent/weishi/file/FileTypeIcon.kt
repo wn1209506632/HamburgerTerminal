@@ -4,7 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.graphics.painter.Painter
-import com.tencent.weishi.R
+import com.tencent.weishi.core.res.R
 
 /**
  * 判断文件名是否为 APK（含浏览器下载追加序号后缀，如 .apk.1）。

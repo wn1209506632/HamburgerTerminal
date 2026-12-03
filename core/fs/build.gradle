@@ -1,9 +1,10 @@
 plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
 }
 
-// :core:fs —— 文件系统内核（非 Compose 半）：列目录 / 读写 / 扫描 / 监听 / 归档抽象。
+// :core:fs —— 文件系统内核：列目录 / 读写 / 扫描 / 监听 / 归档 + 双栏文件 UI。
 //
 // 【关键约束：Kotlin 包名不动】
 // 源码目录是 core/fs/src/main/java/com/tencent/weishi/file/，package 声明仍然是
@@ -17,10 +18,14 @@ plugins {
 // namespace 只决定 R / BuildConfig 的包名（com.tencent.weishi.core.fs），
 // 不影响 Kotlin 包路径 —— 本模块不产出资源，R 一律用 :core:res 的。
 //
-// 依赖方向（单向）：:core:fs ──> :core:common / :core:prefs / :core:root / :core:res
-// 本模块**不依赖 Compose**：UI 那半（DualPaneFileScreen / MtFilePane / MtDialogs /
-// MtSideDrawer / InlineTextEditorDialog / ScriptRunDialog / BottomRecentBookmarksSheet /
-// FileTypeIcon / DualPaneViewModel / ShellSyntaxHighlighter）留在 :app，等 B4b 再动。
+// 依赖方向（单向）：
+//   :core:fs ──> :core:common / :core:prefs / :core:root / :core:res / :core:termux / :designsystem
+//
+// B4b 起本模块**包含 Compose UI**：双栏文件界面（DualPaneFileScreen / MtFilePane / MtDialogs /
+// MtSideDrawer / ArchiveBrowserPane / ArchiveDialogs / InlineTextEditorDialog / ScriptRunDialog /
+// BottomRecentBookmarksSheet / FileTypeIcon）连同它们的状态与归档实现（DualPaneViewModel /
+// ArchiveUtils / PureJavaArchiveOperator / RootBinaryArchiveOperator）一起搬进来。
+// 仍然只改模块位置，package 保持 `com.tencent.weishi.file` 不变。
 android {
     namespace = 'com.tencent.weishi.core.fs'
     compileSdk = 36
@@ -35,6 +40,10 @@ android {
     kotlinOptions {
         jvmTarget = '11'
     }
+    buildFeatures {
+        // library 模块必须与 kotlin-compose 插件同时开启，缺一个就报 Compose Compiler 错误
+        compose = true
+    }
 }
 
 dependencies {
@@ -42,11 +51,37 @@ dependencies {
     implementation project(':core:prefs')
     implementation project(':core:root')
     implementation project(':core:res')
+    // ScriptRunDialog 用 EmbeddedTermuxEnv / TermuxRun
+    implementation project(':core:termux')
+    // MtDivider / MtFolderAccent / MtTextPrimary 等主题令牌
+    implementation project(':designsystem')
 
     // IntentOpen 用 FileProvider 选第三方 App 打开文件
     implementation libs.androidx.core.ktx
     // FileLister 的目录 LRU 缓存（androidx.collection.LruCache）
     implementation("androidx.collection:collection:1.4.4")
-    // FileWatcher / FileChangeBus 的协程与 Channel
+    // FileWatcher / FileChangeBus / UI 层的协程
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+
+    // ---- Compose（B4b 起本模块承载双栏文件 UI）----
+    implementation platform(libs.androidx.compose.bom)
+    implementation libs.androidx.compose.ui
+    implementation libs.androidx.compose.ui.graphics
+    implementation libs.androidx.compose.material3
+    // BasicTextField / clickable / verticalScroll / imePadding 来自 foundation
+    implementation("androidx.compose.foundation:foundation")
+    // Icons.Default.Menu 等在 core；Bookmark / History / SwapHoriz / ArrowUpward 在 extended
+    implementation("androidx.compose.material:material-icons-core")
+    implementation("androidx.compose.material:material-icons-extended")
+    // DualPaneFileScreen 的 BackHandler
+    implementation libs.androidx.activity.compose
+    // DualPaneViewModel : ViewModel()，DualPaneFileScreen : LocalLifecycleOwner
+    implementation libs.androidx.lifecycle.runtime.ktx
+    implementation libs.androidx.lifecycle.viewmodel.compose
+
+    // ---- 归档实现（ArchiveUtils / PureJavaArchiveOperator）----
+    // zip/tar/gz/bz2/xz/zstd/7z(read-only)
+    implementation(libs.commons.compress)
+    implementation(libs.tukaani.xz)
+    implementation(libs.zstd.jni)
 }

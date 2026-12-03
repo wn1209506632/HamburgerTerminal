@@ -47,7 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.tencent.weishi.R
+import com.tencent.weishi.core.res.R
 import com.tencent.weishi.core.prefs.AppSettings
 import com.tencent.weishi.designsystem.MtFolderAccent
 import com.tencent.weishi.designsystem.MtLightBackground

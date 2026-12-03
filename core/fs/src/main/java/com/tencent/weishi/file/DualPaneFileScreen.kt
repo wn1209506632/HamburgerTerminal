@@ -79,7 +79,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.style.TextOverflow
-import com.tencent.weishi.R
+import com.tencent.weishi.core.res.R
 import com.tencent.weishi.core.prefs.AppSettings
 import com.tencent.weishi.core.root.RootShell
 import com.tencent.weishi.core.prefs.TerminalPrefs

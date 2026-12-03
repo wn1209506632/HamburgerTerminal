@@ -27,7 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import com.tencent.weishi.R
+import com.tencent.weishi.core.res.R
 import kotlinx.coroutines.launch
 import java.io.File
 
