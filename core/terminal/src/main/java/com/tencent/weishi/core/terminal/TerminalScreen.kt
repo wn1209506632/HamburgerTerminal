@@ -727,8 +727,8 @@ fun TerminalScreen(
                     if (reextractMsg.isNotEmpty()) {
                         Text(
                             reextractMsg,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontSize = 12.sp
+                            // 字号只走 bodySmall（12sp），不再叠一层裸 sp
+                            style = MaterialTheme.typography.bodySmall
                         )
                     }
                 }
