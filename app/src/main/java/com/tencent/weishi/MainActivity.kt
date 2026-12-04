@@ -410,6 +410,22 @@ class MainActivity : ComponentActivity() {
         }
     }
     
+    /**
+     * 回到前台时补一次 root 重探。
+     *
+     * 典型场景：用户第一次点 .sh 触发 KernelSU 授权弹窗 → 切到授权页点「允许」→
+     * 切回 App，进程还活着、RootShell 内存里或 SP 里还挂着 false。这里只做
+     * 「没确认 root 就后台探一次」，已确认（true）时零开销，也绝不阻塞 UI 线程。
+     */
+    override fun onResume() {
+        super.onResume()
+        try {
+            com.tencent.weishi.core.root.RootShell.refreshAvailabilityAsync()
+        } catch (e: Exception) {
+            AppLog.w(TAG, "onResume root refresh failed", e)
+        }
+    }
+
     override fun onDestroy() {
         super.onDestroy()
     }

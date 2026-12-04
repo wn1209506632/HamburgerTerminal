@@ -41,18 +41,39 @@ object RootShell {
     private const val SU_PROBE_WAIT_MS = 2_500L
 
     /**
-     * [isAvailable] 同步探测超时。
-     * 旧值是 1500ms，首次启动时 Magisk 授权弹窗都点不完就被判成「没有 root」。
-     * 这个值不能太大：部分调用点在主线程。
+     * 首次授权后完整探测的超时（[SuResolver] 用）；[isAvailable] 的轻量实探用
+     * [LIGHT_PROBE_TIMEOUT_MS]，不要混用：前者要等授权弹窗，后者不能卡主线程。
      */
     private const val AVAILABILITY_PROBE_TIMEOUT_MS = 2_000L
 
     /**
-     * 负结果（不可用）在内存里的存活时间。
-     * 一次超时（授权弹窗没点、su 守护进程重启）不等于「这台机器没有 root」，
-     * 旧实现把 false 永久缓存，用户只能杀进程。
+     * 轻量实探超时：只跑一次 `su -c id`。
+     *
+     * 为什么是 800ms：这个探测会在「缓存说没 root」时被 [isAvailable] 同步调用，
+     * 部分调用点在主线程；超时再长一点（旧值 2s）就会让「授权后仍报无 root」的
+     * 场景变成卡顿。KernelSU / Magisk 在已授权状态下回答 `id` 是毫秒级，
+     * 800ms 足够；没授权时 su 会等弹窗，这里必须放弃 —— 下次再探就是了。
      */
-    private const val NEGATIVE_AVAIL_TTL_MS = 10_000L
+    private const val LIGHT_PROBE_TIMEOUT_MS = 800L
+
+    /** 轻量实探的候选（按存在性用 File 判断，零子进程）。KernelSU/Magisk 都会 overlay 出 /system/bin/su。 */
+    private val LIGHT_PROBE_PATHS = arrayOf(
+        "/system/bin/su",
+        "/system/xbin/su",
+        "/sbin/su",
+        "/system/sbin/su"
+    )
+
+    /**
+     * 负结果防风暴：同一个 false 结论在 3 秒内只实探一次。
+     *
+     * 列表/详情会密集调用 [isAvailable]（每个文件操作一次），没有节流的话
+     * 非 root 设备上每次调用都要起一个必然失败的 su 子进程。
+     */
+    private const val NEGATIVE_PROBE_THROTTLE_MS = 3_000L
+
+    /** 手动「重新检测 ROOT」/回前台重探的超时：这次必须等得起授权弹窗。 */
+    private const val MANUAL_RECHECK_TIMEOUT_MS = 3_000L
 
     /** Root 解压二进制在设备上的部署路径。 */
     const val ROOT_UNZIP_PATH = "/data/local/tmp/ht_unzip"
@@ -60,9 +81,23 @@ object RootShell {
     @Volatile
     private var cachedAvailable: Boolean? = null
 
-    /** [cachedAvailable] 的写入时间，用于负结果的短 TTL。 */
+    /** [cachedAvailable] 的写入时间。 */
     @Volatile
     private var cachedAvailableAt: Long = 0L
+
+    /**
+     * 最近一次轻量实探的时间戳（0 = 本进程从未实探）。
+     * 用于负结果的 3 秒防风暴：同一 false 结论不重复起子进程。
+     */
+    @Volatile
+    private var lastProbeAt: Long = 0L
+
+    /** 最近一次轻量实探命中的 su 路径（回显用，如 /system/bin/su）。 */
+    @Volatile
+    private var lastProbeHitPath: String? = null
+
+    /** 轻量实探的决策锁：锁内只读写标志位/时间戳，进程 IO 一律在锁外。 */
+    private val probeGate = Any()
 
     /** Root 类型缓存：magisk / kernelsu / apatch / unknown。 */
     @Volatile
@@ -216,35 +251,182 @@ object RootShell {
 
     fun shellSingleQuote(path: String): String = ShellEscape.shellSingleQuote(path)
 
+    /**
+     * 本进程当前是否能用 root。
+     *
+     * 判定顺序（这次 P0 修复的核心）：
+     * 1. 内存正结果 / SP 正结果 → 直接 true，不再起子进程（授权一次就常驻）；
+     * 2. 其余一切情况（SP=false、SP 过期、无缓存、内存负结果）→ **轻量实探**
+     *    `su -c id`（[LIGHT_PROBE_TIMEOUT_MS]，同一 false 结果 [NEGATIVE_PROBE_THROTTLE_MS] 内只探一次）。
+     *
+     * 旧实现在第 2 步把 SP 的 `false` 当永久事实直接 return：首启时（授权弹窗还没点）
+     * 探测失败写下 `su_cache_rooted=false`，之后即使真授权了、`su -c id` 明明返回
+     * uid=0，本方法仍读 SP 拿到 false —— 文件管理器永远认为没有 root，
+     * 执行 .sh 时直接弹「该路径必须 root：当前未取得 root 权限」，重启 App 也翻不了身。
+     *
+     * `false` 只是「上一次某一刻没探到」，不是事实。现在它最多只能让下一次调用
+     * 多花一次 800ms 实探的机会成本。
+     */
     fun isAvailable(): Boolean {
-        val memCached = cachedAvailable
-        if (memCached != null) {
-            // 正结果常驻；负结果只保留 NEGATIVE_AVAIL_TTL_MS。
-            // 旧实现连 false 都永久驻留：首次启动时 Magisk 授权弹窗还没点、
-            // 探测超时判成 false，之后整个进程生命周期再也不会尝试 su，
-            // 并且这个 false 还会被写进 SP 长期缓存，重启 App 也翻不了身。
-            if (memCached) return true
-            if (System.currentTimeMillis() - cachedAvailableAt < NEGATIVE_AVAIL_TTL_MS) return false
-        }
-        // SP 缓存快速路径：非 root 设备直接返回 false，不产生任何子进程。
-        // 负结果由 SuResolver 侧按 10 分钟短 TTL 判定（过期返回 null → 这里会重探），
-        // 并且每次 App 启动都会用长超时显式重探一次，所以它不会变成「永久没 root」。
-        val spCached = SuResolver.isRootedCached()
-        if (spCached != null) {
-            cachedAvailable = spCached
+        // 1. 正结果常驻：授权一旦确认，整个进程生命周期不再重探（也不会再弹授权框）。
+        if (cachedAvailable == true) return true
+
+        // 2. SP 正缓存同样可信：上次真拿到过 uid=0。
+        if (SuResolver.isRootedCached() == true) {
+            cachedAvailable = true
             cachedAvailableAt = System.currentTimeMillis()
-            return spCached
+            return true
         }
-        SuResolver.ensureInitialized()
-        val ok = try {
-            val r = execSuRaw("id", timeoutMs = AVAILABILITY_PROBE_TIMEOUT_MS)
-            r.exitCode == 0 && r.stdout.contains("uid=0")
-        } catch (_: Exception) {
-            false
+
+        // 3. SP 为 false / 过期 / 无缓存 → 轻量实探（不再无条件信任 false）。
+        return probeLightThrottled(LIGHT_PROBE_TIMEOUT_MS, ignoreThrottle = false)
+    }
+
+    /**
+     * 轻量实探的唯一入口：决策（要不要探、能不能探）在 [probeGate] 内完成，进程 IO 在锁外。
+     *
+     * @param ignoreThrottle 手动重探 / 回前台重探传 true，跳过 3 秒节流。
+     */
+    private fun probeLightThrottled(timeoutMs: Long, ignoreThrottle: Boolean): Boolean {
+        synchronized(probeGate) {
+            if (cachedAvailable == true) return true
+            val now = System.currentTimeMillis()
+            if (!ignoreThrottle) {
+                val last = lastProbeAt
+                // 3 秒内已经探过：直接沿用负结论，绝不再起子进程（防风暴）。
+                if (last > 0L && now >= last && now - last < NEGATIVE_PROBE_THROTTLE_MS) return false
+            }
+            lastProbeAt = now
         }
-        cachedAvailable = ok
-        cachedAvailableAt = System.currentTimeMillis()
+
+        val hitPath = runLightProbe(timeoutMs)
+        val ok = hitPath != null
+        synchronized(probeGate) {
+            cachedAvailable = ok
+            cachedAvailableAt = System.currentTimeMillis()
+            if (ok) lastProbeHitPath = hitPath
+        }
+        if (ok) {
+            // 探测成功 → 立刻把结论写回 SP，跨进程/重启都生效（旧实现只写 false，写进去就再没人改）。
+            SuResolver.noteRootConfirmed()
+            // 之前缓存的前缀多半是「没 root 时」的兜底值，清掉让下次按 -mm 重新探。
+            cachedSuRootArgv = null
+            cachedSuInteractiveArgv = null
+            AppLog.w(TAG, "root re-probe succeeded via $hitPath, caches corrected (self-heal)")
+        }
         return ok
+    }
+
+    /**
+     * 轻量实探：只跑 `su -c id`，总预算 [budgetMs]，返回命中的 su 路径（null = 不可用）。
+     *
+     * 候选先用 `File.exists() && canExecute()` 过滤（零子进程）：非 root 设备上
+     * 通常一个候选都不存在，本方法直接返回 null，不会产生任何 su 子进程。
+     */
+    private fun runLightProbe(budgetMs: Long): String? {
+        val deadline = System.nanoTime() + budgetMs * 1_000_000L
+
+        // 已有前缀（可能是 -mm -c 形式）优先：命中率最高，且不额外解析路径。
+        val cachedPrefix = cachedSuRootArgv ?: cachedSuInteractiveArgv
+        if (cachedPrefix != null && cachedPrefix.isNotEmpty()) {
+            val step = budgetMs.coerceAtMost(remainingMs(deadline)).coerceAtLeast(LIGHT_PROBE_TIMEOUT_MS)
+            if (runIdProbe(cachedPrefix, step)) return cachedPrefix.first()
+        }
+
+        for (path in LIGHT_PROBE_PATHS) {
+            val left = remainingMs(deadline)
+            if (left < 300L) break
+            if (cachedPrefix?.firstOrNull() == path) continue
+            val f = File(path)
+            if (!f.exists() || !f.canExecute()) continue
+            if (runIdProbe(arrayOf(path), left)) return path
+        }
+        return null
+    }
+
+    private fun remainingMs(deadlineNanos: Long): Long =
+        (deadlineNanos - System.nanoTime()) / 1_000_000L
+
+    /** `su <prefix...> -c id`，只有真拿到 uid=0 才算成功。 */
+    private fun runIdProbe(prefix: Array<String>, timeoutMs: Long): Boolean {
+        val argv = ArrayList<String>(prefix.size + 2)
+        prefix.forEach { argv.add(it) }
+        argv.add("-c")
+        argv.add("id")
+        val r = execArgvProcess(argv, timeoutMs = timeoutMs)
+        return r.exitCode == 0 && r.stdout.contains("uid=0")
+    }
+
+    /**
+     * 外部证据回写：Native 扫描层已经用 su 成功列出了 app uid 自己读不到的目录。
+     *
+     * 这比任何超时探测都硬 —— 收到就直接把可用性纠正成 true，并同步修 SP 里的 false，
+     * 保证 `ScriptRunDialog`（Kotlin 侧）与 `NativeFileScanner`（C++ 侧）的判断一致，
+     * 不会再出现「列表能进 /data/adb，点 .sh 却说没 root」。
+     */
+    fun noteExternalRootEvidence(source: String = "native") {
+        if (cachedAvailable == true) return
+        synchronized(probeGate) {
+            cachedAvailable = true
+            cachedAvailableAt = System.currentTimeMillis()
+            lastProbeAt = System.currentTimeMillis()
+        }
+        SuResolver.noteRootConfirmed()
+        // 前缀可能是在「无 root」时兜底出来的，清掉让下次重新按 -mm 探。
+        cachedSuRootArgv = null
+        cachedSuInteractiveArgv = null
+        AppLog.w(TAG, "external root evidence from $source: availability corrected to true")
+    }
+
+    /**
+     * App 回到前台时调用：**当前没有确认 root 才**后台重探一次，绝不阻塞调用线程。
+     *
+     * 覆盖的场景：用户去 KernelSU/Magisk 点了「允许」再切回来，进程还活着、
+     * 内存里还挂着 false —— 不等 3 秒节流，直接重探并把结果写回 SP。
+     */
+    fun refreshAvailabilityAsync() {
+        if (cachedAvailable == true) return
+        com.tencent.weishi.core.common.AppExecutors.executeIo {
+            if (cachedAvailable == true) return@executeIo
+            try {
+                SuResolver.ensureInitialized()
+                probeLightThrottled(MANUAL_RECHECK_TIMEOUT_MS, ignoreThrottle = true)
+            } catch (e: Exception) {
+                AppLog.w(TAG, "foreground root re-probe failed", e)
+            }
+        }
+    }
+
+    /** 「重新检测 ROOT」的结果，用于设置页回显。 */
+    data class RecheckResult(
+        val available: Boolean,
+        /** 命中的 su 路径；不可用时为「未获取」。 */
+        val suPath: String,
+        val rootType: String?
+    )
+
+    /**
+     * 手动「重新检测 ROOT」：清内存缓存 + 清 SP + 立即重探（调用方必须在 IO 线程）。
+     *
+     * 与 [refreshAvailabilityAsync] 的区别：这里连 SP 都清掉、跳过节流、超时给到
+     * [MANUAL_RECHECK_TIMEOUT_MS]，是「用户明确要求现在给个答案」的语义。
+     */
+    fun recheckRootNow(): RecheckResult {
+        SuResolver.invalidateSuCache()
+        val ok = probeLightThrottled(MANUAL_RECHECK_TIMEOUT_MS, ignoreThrottle = true)
+        val hit = lastProbeHitPath
+        // 成功时顺手把展示路径/执行体也重新解析出来（SP 刚被清掉，displaySuPath() 还停在旧值）。
+        if (ok) {
+            runCatching { SuResolver.ensureInitialized() }
+        }
+        val path = hit ?: SuResolver.displaySuPath()
+        val type = if (ok) runCatching { detectRootType() }.getOrNull() else null
+        AppLog.w(TAG, "manual root recheck: available=$ok su=$path type=$type")
+        return RecheckResult(
+            available = ok,
+            suPath = path,
+            rootType = type?.takeIf { it != "unknown" }
+        )
     }
 
     fun invalidateCache() {
@@ -252,6 +434,8 @@ object RootShell {
         cachedAvailableAt = 0L
         cachedSuRootArgv = null
         cachedSuInteractiveArgv = null
+        // 显式失效后允许立刻重探，不要被上一次的 3 秒节流挡住。
+        lastProbeAt = 0L
     }
 
     /** 后台预热交互式 su 前缀，缩短首次打开终端的等待。 */
@@ -875,7 +1059,7 @@ object RootShell {
         var tOut: Thread? = null
         var tErr: Thread? = null
         return try {
-            val safeTimeout = timeoutMs.coerceIn(1_000L, 300_000L)
+            val safeTimeout = timeoutMs.coerceIn(250L, 300_000L)
             val pb = ProcessBuilder(argv)
             pb.redirectErrorStream(false)
             pb.environment()["PATH"] = SuResolver.rootPathEnv()

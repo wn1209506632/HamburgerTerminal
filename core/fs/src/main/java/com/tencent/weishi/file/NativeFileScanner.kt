@@ -89,11 +89,27 @@ object NativeFileScanner : com.tencent.weishi.core.root.spi.SuPathSink {
         ensureSuInitialized()
 
         return try {
-            scanDirectoryNative(path)
+            val entries = scanDirectoryNative(path)
+            noteRootEvidenceIfUnreadable(path, entries)
+            entries
         } catch (e: Exception) {
             AppLog.e(TAG, "Scan failed: $path", e)
             null
         }
+    }
+
+    /**
+     * Native 层成功列出了 app uid 自己读不到的目录 → 铁证：su 真的在跑。
+     *
+     * 把这份证据回写给 [com.tencent.weishi.core.root.RootShell]，纠正可能被误标成
+     * false 的缓存：否则会出现「列表能进 /data/adb（C++ 用 su），点 .sh 却说没 root
+     * （Kotlin 读 SP 的 false）」这种自相矛盾。
+     */
+    private fun noteRootEvidenceIfUnreadable(path: String, entries: Array<NativeFileEntry>?) {
+        if (entries.isNullOrEmpty()) return
+        // app 自己就能读的目录说明不了 root，别乱写结论。
+        if (runCatching { java.io.File(path).canRead() }.getOrDefault(true)) return
+        com.tencent.weishi.core.root.RootShell.noteExternalRootEvidence("native-scan")
     }
     
     /**
@@ -120,7 +136,9 @@ object NativeFileScanner : com.tencent.weishi.core.root.spi.SuPathSink {
         ensureSuInitialized()
 
         return try {
-            scanDirectoryFilteredNative(path, showHidden, "", sortMode, sortAscending)
+            val entries = scanDirectoryFilteredNative(path, showHidden, "", sortMode, sortAscending)
+            noteRootEvidenceIfUnreadable(path, entries)
+            entries
         } catch (e: Exception) {
             AppLog.e(TAG, "Filtered scan failed: $path", e)
             null

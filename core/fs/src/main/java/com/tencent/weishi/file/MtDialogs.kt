@@ -37,6 +37,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +55,9 @@ import com.tencent.weishi.file.ui.FeedbackBus
 import com.tencent.weishi.file.ui.FeedbackKind
 import com.tencent.weishi.file.ui.LocalFeedback
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -257,6 +261,10 @@ internal fun MtDialogs(
         var localUseDualPane by remember { mutableStateOf(settings.useDualPane) }
         var rootProbeKey by remember { mutableIntStateOf(0) }
         var rootAvailable by remember { mutableStateOf(false) }
+        /** 「重新检测 ROOT」的最近一次回显；null = 还没点过。 */
+        var rootRecheckMsg by remember { mutableStateOf<String?>(null) }
+        var rootRechecking by remember { mutableStateOf(false) }
+        val rootScope = rememberCoroutineScope()
         val versionName = remember(context) {
             runCatching {
                 context.packageManager.getPackageInfo(context.packageName, 0).versionName
@@ -286,9 +294,12 @@ internal fun MtDialogs(
                     ) {
                         SettingsGroupHeader(R.string.settings_group_general_title, R.string.settings_group_general)
                         LaunchedEffect(rootProbeKey) {
-                            com.tencent.weishi.core.root.SuResolver.ensureInitialized()
-                            com.tencent.weishi.core.root.RootShell.invalidateCache()
-                            rootAvailable = com.tencent.weishi.core.root.RootShell.isAvailable()
+                            // 探测最长 2s（主线程调用会卡 UI），一律丢到 IO 线程。
+                            rootAvailable = withContext(Dispatchers.IO) {
+                                com.tencent.weishi.core.root.SuResolver.ensureInitialized()
+                                com.tencent.weishi.core.root.RootShell.invalidateCache()
+                                com.tencent.weishi.core.root.RootShell.isAvailable()
+                            }
                         }
                         Text(
                             stringResource(
@@ -399,10 +410,14 @@ internal fun MtDialogs(
                         var currentSuPath by remember { mutableStateOf("…") }
                         var suAvailable by remember { mutableStateOf(false) }
                         LaunchedEffect(rootProbeKey) {
-                            com.tencent.weishi.core.root.SuResolver.ensureInitialized()
-                            com.tencent.weishi.core.root.RootShell.invalidateCache()
-                            currentSuPath = com.tencent.weishi.core.root.SuResolver.displaySuPath()
-                            suAvailable = com.tencent.weishi.core.root.RootShell.isAvailable()
+                            val (path, avail) = withContext(Dispatchers.IO) {
+                                com.tencent.weishi.core.root.SuResolver.ensureInitialized()
+                                com.tencent.weishi.core.root.RootShell.invalidateCache()
+                                com.tencent.weishi.core.root.SuResolver.displaySuPath() to
+                                    com.tencent.weishi.core.root.RootShell.isAvailable()
+                            }
+                            currentSuPath = path
+                            suAvailable = avail
                         }
 
                         Text(
@@ -450,7 +465,52 @@ internal fun MtDialogs(
                                 Text("重置为自动")
                             }
                         }
-                        
+
+                        // 「重新检测 ROOT」：清内存缓存 + 清 SP + 立即实探，并回显结果。
+                        // 授权后 App 仍认为没 root 时，这是用户唯一能自救的一步（不必杀进程/重装）。
+                        TextButton(
+                            onClick = {
+                                if (!rootRechecking) {
+                                    rootRechecking = true
+                                    rootRecheckMsg = "检测中…"
+                                    rootScope.launch {
+                                        val r = withContext(Dispatchers.IO) {
+                                            runCatching {
+                                                com.tencent.weishi.core.root.RootShell.recheckRootNow()
+                                            }.getOrNull()
+                                        }
+                                        rootRechecking = false
+                                        if (r == null) {
+                                            rootRecheckMsg = "✗ 检测失败（内部错误），请稍后重试"
+                                        } else {
+                                            rootAvailable = r.available
+                                            suAvailable = r.available
+                                            rootRecheckMsg = if (r.available) {
+                                                val type = r.rootType?.let { " / $it" } ?: ""
+                                                "✓ 已获取：${r.suPath}$type"
+                                            } else {
+                                                "✗ 未获取"
+                                            }
+                                            // 状态行/路径行跟着刷新（SP 刚被清掉，重新读一遍）
+                                            rootProbeKey++
+                                            refresh()
+                                        }
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(if (rootRechecking) "正在检测 ROOT…" else "重新检测 ROOT")
+                        }
+                        rootRecheckMsg?.let { msg ->
+                            Text(
+                                msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (msg.startsWith("✓")) c.success else c.error,
+                                modifier = Modifier.padding(bottom = 8.dp)
+                            )
+                        }
+
                         if (showSuPathDialog) {
                             val initialSu = settings.customSuPath
                                 ?: com.tencent.weishi.core.root.SuResolver.displaySuPath()

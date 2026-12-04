@@ -161,6 +161,23 @@ object SuResolver {
         return if (age >= 0L && age < NEGATIVE_CACHE_TTL_MS) false else null
     }
 
+    /**
+     * 把「已经确认有 root」的结论写回 SP（供 [RootShell] 轻量实探成功 /
+     * Native 扫描层外部证据回写调用）。
+     *
+     * 这是这次 P0 修复的对称面：旧实现只在 `persistDetection` 里写过一次
+     * `su_cache_rooted=false`，之后**再没有任何代码把它改回 true**，于是一次误判
+     * 就变成了永久事实。现在任何一条确凿证据（实探 uid=0、Native 用 su 列出
+     * app 读不到的目录）都能把缓存纠正过来。
+     */
+    fun noteRootConfirmed() {
+        val settings = appSettings ?: return
+        settings.suCacheRooted = true
+        settings.suCacheTime = System.currentTimeMillis()
+        currentVersionCode()?.let { if (it > 0) settings.suCacheVersion = it }
+        AppLog.w(TAG, "root confirmed, su SP cache corrected to true")
+    }
+
     /** 清除 SP 中的 su 探测缓存（手动刷新 / 设置变更时调用） */
     fun invalidateSuCache() {
         appSettings?.clearSuCache()
