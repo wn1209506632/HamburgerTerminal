@@ -10,7 +10,6 @@ import java.io.File
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.FileOutputStream
-import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.ReentrantLock
 
@@ -30,6 +29,9 @@ typealias ZipChildEntry = ArchiveEntryMeta
 object ArchiveUtils {
 
     private const val TAG = "ArchiveUtils"
+
+    /** 缓存中转目录名（`context.cacheDir/archive-stage/`）。 */
+    private const val STAGE_DIR_NAME = "archive-stage"
 
     /** 纯 Java 操作符（commons-compress）。 */
     private val javaOp = PureJavaArchiveOperator()
@@ -965,7 +967,8 @@ object ArchiveUtils {
      *
      * 路径分流：
      * - 普通目录 → 直接 Java commons-compress
-     * - 受限目录 → root chmod 放开父目录 → Java 压缩写入 → 恢复权限
+     * - 受限目录 → chmod 窗口内 Java 压缩（快路）；探针发现被 SELinux 拦住
+     *   （`/data/adb` 的 `adb_data_file`）→ 缓存中转 + su 搬运
      *
      * @param level ZIP 压缩级别（7 档 + APK 模式）；TAR 家族忽略。
      */
@@ -977,15 +980,24 @@ object ArchiveUtils {
     ): Boolean = withContext(Dispatchers.IO) {
         if (!format.isJavaWritable()) return@withContext false
 
-        if (needRootForWrite(targetArchive.absolutePath)) {
-            return@withContext stagedCompressRootChmod(sources, targetArchive, format, level, onProgress)
-        }
+        // 源本身在受限目录（/data/adb、第三方 Android/data）时 App 读不到真实字节，
+        // 先 su cp 到缓存再压；否则会静默产出空归档。
+        val staged = stageUnreadableSources(sources)
+        try {
+            if (needRootForWrite(targetArchive.absolutePath)) {
+                return@withContext stagedCompressRootChmod(
+                    staged.sources, targetArchive, format, level, onProgress
+                )
+            }
 
-        // 普通目录：直接 Java
-        val result = javaOp.createArchive(targetArchive, sources, format, onProgress, level)
-        if (result.isSuccess) return@withContext true
-        AppLog.w(TAG, "Java compress failed: ${result.exceptionOrNull()?.message}")
-        false
+            // 普通目录：直接 Java
+            val result = javaOp.createArchive(targetArchive, staged.sources, format, onProgress, level)
+            if (result.isSuccess) return@withContext true
+            AppLog.w(TAG, "Java compress failed: ${result.exceptionOrNull()?.message}")
+            false
+        } finally {
+            staged.cleanup()
+        }
     }
 
     /** 保留旧 API 名：压缩为 ZIP。 */
@@ -995,7 +1007,8 @@ object ArchiveUtils {
     /**
      * 向已有 ZIP 添加 / 替换文件（更新方式三选一）。
      *
-     * 与压缩同一条 root 降级链：目标在受限目录时先 chmod 父目录，写完恢复原权限。
+     * 与压缩同一条路：先试 chmod 快路；父目录被 SELinux 锁死时把归档拷到缓存改完再搬回去，
+     * 全程不让 App 进程碰受限目录。
      * 返回 null 表示失败；成功返回计数（added / replaced / skipped）。
      */
     suspend fun addFilesToZip(
@@ -1005,12 +1018,31 @@ object ArchiveUtils {
         onProgress: ((Long, Long) -> Unit)? = null
     ): ZipAddStats? = withContext(Dispatchers.IO) {
         if (sources.isEmpty()) return@withContext null
-        val result = withWritableParent(archive) {
-            javaOp.addEntriesToZip(archive, sources, level, updateMode, onProgress)
+
+        // 要加进去的源文件本身可能就在 /data/adb：同样先 su cp 到缓存，App 才读得到
+        val stagedSources = stageUnreadableSources(sources)
+        try {
+            val fast = withChmodWindow(archive) {
+                javaOp.addEntriesToZip(archive, stagedSources.sources, level, updateMode, onProgress)
+            }
+            if (fast is ChmodWindow.Done) {
+                val result = fast.value
+                if (result.isSuccess) return@withContext result.getOrNull()
+                AppLog.w(TAG, "addFilesToZip failed: ${result.exceptionOrNull()?.message}")
+                if (!isSelinuxBlockedError(result.exceptionOrNull())) return@withContext null
+            }
+
+            val stage = newStageFile(archive.name)
+            try {
+                updateArchiveViaStage(archive, stage) { staged ->
+                    javaOp.addEntriesToZip(staged, stagedSources.sources, level, updateMode, onProgress)
+                }
+            } finally {
+                suRm(stage.absolutePath)
+            }
+        } finally {
+            stagedSources.cleanup()
         }
-        if (result.isSuccess) return@withContext result.getOrNull()
-        AppLog.w(TAG, "addFilesToZip failed: ${result.exceptionOrNull()?.message}")
-        null
     }
 
     /**
@@ -1020,13 +1052,26 @@ object ArchiveUtils {
      */
     suspend fun renameZipEntry(archive: File, fromPath: String, toPath: String): Boolean =
         withContext(Dispatchers.IO) {
-            val result = withWritableParent(archive) {
+            val fast = withChmodWindow(archive) {
                 javaOp.renameZipEntry(archive, fromPath, toPath)
             }
-            if (!result.isSuccess) {
-                AppLog.w(TAG, "renameZipEntry failed: ${result.exceptionOrNull()?.message}")
+            if (fast is ChmodWindow.Done) {
+                if (!fast.value.isSuccess) {
+                    AppLog.w(TAG, "renameZipEntry failed: ${fast.value.exceptionOrNull()?.message}")
+                    if (!isSelinuxBlockedError(fast.value.exceptionOrNull())) return@withContext false
+                } else {
+                    return@withContext true
+                }
             }
-            result.isSuccess
+
+            val stage = newStageFile(archive.name)
+            try {
+                updateArchiveViaStage(archive, stage) { staged ->
+                    javaOp.renameZipEntry(staged, fromPath, toPath)
+                } != null
+            } finally {
+                suRm(stage.absolutePath)
+            }
         }
 
     /**
@@ -1045,51 +1090,76 @@ object ArchiveUtils {
     /**
      * 把编辑后的文本写回 ZIP 内单个条目（替换该条目，其余条目原样搬）。
      *
-     * 与「添加到压缩包」共用同一条 root 降级链：[withWritableParent] 在受限目录时
-     * chmod 放开父目录 → 写 → 恢复原权限。
+     * 与「添加到压缩包」共用同一条路：[withChmodWindow] 快路写不动就走缓存中转，
+     * 避免在 `/data/adb` 这类 SELinux 受限目录里写半截。
      *
      * @return true 写回成功。
      */
     suspend fun writeZipEntryText(archive: File, entryPath: String, text: String): Boolean =
         withContext(Dispatchers.IO) {
             if (detectFormat(archive) != ArchiveFormat.ZIP) return@withContext false
-            val result = withWritableParent(archive) {
+
+            val fast = withChmodWindow(archive) {
                 javaOp.replaceZipEntryText(archive, entryPath, text)
             }
-            if (!result.isSuccess) {
-                AppLog.w(TAG, "writeZipEntryText failed: ${result.exceptionOrNull()?.message}")
+            if (fast is ChmodWindow.Done) {
+                if (fast.value.isSuccess) return@withContext true
+                AppLog.w(TAG, "writeZipEntryText failed: ${fast.value.exceptionOrNull()?.message}")
+                if (!isSelinuxBlockedError(fast.value.exceptionOrNull())) return@withContext false
             }
-            result.isSuccess
+
+            val stage = newStageFile(archive.name)
+            try {
+                updateArchiveViaStage(archive, stage) { staged ->
+                    javaOp.replaceZipEntryText(staged, entryPath, text)
+                } != null
+            } finally {
+                suRm(stage.absolutePath)
+            }
         }
 
+    // ======================== chmod 快路 ========================
+
+    /** [withChmodWindow] 的两种结局：拿到 block 结果 / 父目录对 App 进程不可写（SELinux 拦截）。 */
+    private sealed class ChmodWindow<out T> {
+        data class Done<T>(val value: T) : ChmodWindow<T>()
+        object Blocked : ChmodWindow<Nothing>()
+    }
+
     /**
-     * 在目标文件的父目录可写窗口内执行 [block]（root 设备走 chmod 777 → 执行 → 恢复原 mode）。
+     * 在目标文件的父目录可写窗口内执行 [block]（root 设备走 chmod 777 → 探针 → 执行 → 恢复原 mode）。
      *
-     * 只给「写归档」这类新增操作复用；原压缩/解压的既有链路由 [stagedCompressRootChmod] 负责，未改动。
+     * 为什么一定要探针：`/data/adb` 这类目录 chmod 777 之后 App 域照样被 SELinux 拦住
+     * （context 是 `adb_data_file`，`untrusted_app_34` 没有写权限），DAC 位在这里毫无意义。
+     * 探针写不进去就**不执行** [block]，返回 [ChmodWindow.Blocked]，让调用方走缓存中转；
+     * 否则只会留下半截文件和一串看不懂的 EACCES。
      */
-    private suspend fun <T> withWritableParent(target: File, block: suspend () -> T): T = withContext(Dispatchers.IO) {
-        if (!needRootForWrite(target.absolutePath)) return@withContext block()
-        val parentDir = target.parentFile ?: throw IOException("Target has no parent directory")
+    private suspend fun <T> withChmodWindow(
+        target: File, block: suspend () -> T
+    ): ChmodWindow<T> = withContext(Dispatchers.IO) {
+        if (!needRootForWrite(target.absolutePath)) return@withContext ChmodWindow.Done(block())
+        val parentDir = target.parentFile ?: return@withContext ChmodWindow.Blocked
+        if (!parentDir.exists()) return@withContext ChmodWindow.Blocked
         val absPath = parentDir.absolutePath
         val lock = chmodLocks.computeIfAbsent(absPath) { Mutex() }
         try {
             lock.withLock {
                 var origMode: String? = null
-                var dirCreatedByUs = false
                 try {
-                    if (!parentDir.exists()) {
-                        if (!RootShell.mkdir(absPath)) {
-                            throw RootExecuteException("Failed to create parent directory: $absPath")
-                        }
-                        dirCreatedByUs = true
-                    } else {
-                        origMode = readDirModeAsRoot(absPath)
-                    }
+                    origMode = readDirModeAsRoot(absPath)
                     val q = RootShell.shellSingleQuote(absPath)
                     RootShell.execSu("chmod 777 $q 2>&1", 10_000L)
-                    block()
+                    if (!probeDirWritable(parentDir)) {
+                        AppLog.w(
+                            TAG,
+                            "Chmod window: parent of ${target.name} still not writable after chmod 777 " +
+                                "→ SELinux blocked, needs root bridge"
+                        )
+                        return@withLock ChmodWindow.Blocked
+                    }
+                    return@withLock ChmodWindow.Done(block())
                 } finally {
-                    restoreMode(absPath, origMode, dirCreatedByUs)
+                    restoreMode(absPath, origMode, dirCreatedByUs = false)
                 }
             }
         } finally {
@@ -1098,9 +1168,14 @@ object ArchiveUtils {
     }
 
     /**
-     * Root 压缩链路：chmod 放开父目录 + App 进程 commons-compress 压缩写入。
+     * Root 压缩链路：受限目录。
      *
-     * chmod / 恢复 / 加锁全部复用 [withWritableParent]，这里只保留「压缩 + 异常语义」。
+     * 1) 快路：chmod 父目录 777 → 探针确认 App 进程真能写（普通 root 目录、外置存储）
+     *    → commons-compress 直接写目标，性能最优；
+     * 2) 慢路：探针失败 = SELinux 拦住（`/data/adb` 是 `adb_data_file`，怎么 chmod 都写不进去）
+     *    → 压缩到 `cacheDir/archive-stage/`，再由 su 进程搬进目标目录。
+     *
+     * 慢路失败一律抛 [ArchiveWriteBlockedException]（带路径 + 失败阶段），UI 才能给具体文案。
      */
     private suspend fun stagedCompressRootChmod(
         sources: List<File>, targetArchive: File, format: ArchiveFormat,
@@ -1108,49 +1183,286 @@ object ArchiveUtils {
         onProgress: ((Long, Long) -> Unit)?
     ): Boolean = withContext(Dispatchers.IO) {
         val absPath = targetArchive.parentFile?.absolutePath ?: "?"
-        try {
-            withWritableParent(targetArchive) {
-                // App 进程直接 Java 压缩
-                val result = javaOp.createArchive(targetArchive, sources, format, onProgress, level)
-                if (result.isSuccess) {
-                    AppLog.i(TAG, "Chmod compression succeeded for $absPath")
-                    true
-                } else {
-                    AppLog.w(TAG, "Chmod: Java compress failed: ${result.exceptionOrNull()?.message}")
-                    false
-                }
-            }
-        } catch (e: Exception) {
-            AppLog.e(TAG, "Chmod compress error", e)
-            throw if (e is RootExecuteException) e
-            else RootExecuteException("Chmod compression failed: ${e.message}")
+
+        val fast = withChmodWindow(targetArchive) {
+            javaOp.createArchive(targetArchive, sources, format, onProgress, level)
         }
+        if (fast is ChmodWindow.Done) {
+            val result = fast.value
+            if (result.isSuccess) {
+                AppLog.i(TAG, "Chmod compression succeeded for $absPath")
+                return@withContext true
+            }
+            AppLog.w(TAG, "Chmod: Java compress failed: ${result.exceptionOrNull()?.message}")
+            // 压缩本身出错（源不可读、磁盘满）→ 中转也救不回来
+            if (!isSelinuxBlockedError(result.exceptionOrNull())) return@withContext false
+        }
+
+        AppLog.i(TAG, "Compress via cache bridge → ${targetArchive.name} (parent=$absPath)")
+        compressViaStage(sources, targetArchive, format, level, onProgress)
+    }
+
+    /** 判断失败原因是不是「被权限/SELinux/只读拦住」——只有这类才值得再走一次缓存中转。 */
+    private fun isSelinuxBlockedError(e: Throwable?): Boolean {
+        val msg = e?.message ?: return false
+        return msg.contains("EACCES", ignoreCase = true) ||
+            msg.contains("Permission denied", ignoreCase = true) ||
+            msg.contains("Read-only file system", ignoreCase = true) ||
+            msg.contains("EROFS", ignoreCase = true)
+    }
+
+    // ======================== 缓存中转（SELinux 受限目录） ========================
+
+    /** 缓存中转目录 `context.cacheDir/archive-stage/`：App 沙箱内，Java 必定可写。 */
+    private fun stageDir(): File {
+        val dir = File(appContext().cacheDir, STAGE_DIR_NAME)
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    /** 中转文件路径（文件名带纳秒，避免并发串味；真正创建由 Java / su 负责）。 */
+    private fun newStageFile(targetName: String): File =
+        File(stageDir(), "${System.nanoTime()}_$targetName")
+
+    /**
+     * su 进程能否读到 App 私有 cache。
+     *
+     * 有些设备 SELinux 不允许 su 读 `untrusted_app` 数据目录，这时整条缓存中转都走不通。
+     * 必须提前探一次并给出明确原因，而不是让后面的 cp 报一句看不懂的 EACCES。
+     */
+    private fun suCanReadStageDir(): Boolean {
+        val probe = File(stageDir(), ".su_probe_${System.nanoTime()}")
+        return try {
+            probe.writeText("probe")
+            val q = RootShell.shellSingleQuote(probe.absolutePath)
+            val r = RootShell.execSu("cat $q 2>&1", 10_000L)
+            r.exitCode == 0 && r.stdout.trim() == "probe"
+        } catch (_: Exception) {
+            false
+        } finally {
+            runCatching { probe.delete() }
+        }
+    }
+
+    /** root 读文件大小；读不到返回 -1。 */
+    private fun rootFileSize(path: String): Long {
+        val q = RootShell.shellSingleQuote(path)
+        val r = RootShell.execSu(
+            "stat -c '%s' $q 2>/dev/null || busybox stat -c '%s' $q 2>/dev/null", 10_000L
+        )
+        return r.stdout.trim().toLongOrNull() ?: -1L
+    }
+
+    /**
+     * 缓存里的归档 → 受限目录（整段由 su 进程执行）。
+     *
+     * 1. `mkdir -p <父目录>`（父目录不存在时建出来）
+     * 2. 同分区 `mv` 最快；跨分区（或 SELinux 不许跨类型 rename）退回 `cp`
+     * 3. 先落到目标目录里的隐藏临时名，再 `mv -f` 换名 —— 目标名上永远不会出现半成品
+     * 4. `chmod 644` + `chown 0:0` + `restorecon`（按默认策略重新打标，别留下 app 的 context）
+     * 5. 校验大小与源一致；不一致删半成品并抛 [ArchiveWriteBlockedException]
+     */
+    private fun bridgeFileIntoPlace(stage: File, target: File) {
+        val parent = target.parentFile
+            ?: throw ArchiveWriteBlockedException(target.absolutePath, "目标路径没有父目录")
+        val stageLen = stage.length()
+        if (stageLen <= 0L) {
+            throw ArchiveWriteBlockedException(target.absolutePath, "缓存中转文件为空（压缩没有产出内容）")
+        }
+        val tmp = File(parent, ".${target.name}.bridge_${System.nanoTime()}")
+        val cmd = RootBridgeCommand.build(
+            parentQ = RootShell.shellSingleQuote(parent.absolutePath),
+            stageQ = RootShell.shellSingleQuote(stage.absolutePath),
+            tmpQ = RootShell.shellSingleQuote(tmp.absolutePath),
+            targetQ = RootShell.shellSingleQuote(target.absolutePath)
+        )
+        val r = RootShell.execSu(cmd, 300_000L)
+        if (r.exitCode != 0 || !r.stdout.contains(RootBridgeCommand.OK_MARKER)) {
+            suRm(tmp.absolutePath)
+            throw ArchiveWriteBlockedException(
+                target.absolutePath,
+                "root 搬运失败（exit=${r.exitCode}）：${r.stdout.trim().take(200)}"
+            )
+        }
+        val written = rootFileSize(target.absolutePath)
+        if (written != stageLen) {
+            suRm(tmp.absolutePath)
+            suRm(target.absolutePath)
+            throw ArchiveWriteBlockedException(
+                target.absolutePath,
+                "写入后大小不符（期望 $stageLen，实际 $written）"
+            )
+        }
+        AppLog.i(TAG, "Bridge moved ${stage.name} → ${target.name} ($written bytes)")
+    }
+
+    /** 压缩到缓存再搬进受限目录；失败抛 [ArchiveWriteBlockedException]。 */
+    private suspend fun compressViaStage(
+        sources: List<File>, targetArchive: File, format: ArchiveFormat,
+        level: ZipCompressLevel,
+        onProgress: ((Long, Long) -> Unit)?
+    ): Boolean = withContext(Dispatchers.IO) {
+        requireRootBridge(targetArchive)
+        val stage = newStageFile(targetArchive.name)
+        try {
+            val result = javaOp.createArchive(stage, sources, format, onProgress, level)
+            if (!result.isSuccess) {
+                AppLog.w(TAG, "Stage compress: Java compress failed: ${result.exceptionOrNull()?.message}")
+                return@withContext false
+            }
+            bridgeFileIntoPlace(stage, targetArchive)
+            true
+        } finally {
+            suRm(stage.absolutePath)
+        }
+    }
+
+    /**
+     * 受限目录里「改归档」的通用中转：su cp 归档到缓存 → [block] 用 Java 改 → 搬回目标。
+     *
+     * @return block 的结果；block 失败返回 null（归档保持原样，不会被半成品覆盖）。
+     */
+    private suspend fun <T> updateArchiveViaStage(
+        archive: File, stage: File, block: suspend (File) -> Result<T>
+    ): T? {
+        requireRootBridge(archive)
+        val srcQ = RootShell.shellSingleQuote(archive.absolutePath)
+        val dstQ = RootShell.shellSingleQuote(stage.absolutePath)
+        val cp = RootShell.execSu("cp -f $srcQ $dstQ 2>&1", 300_000L)
+        if (cp.exitCode != 0 || !stage.exists() || stage.length() <= 0L) {
+            throw ArchiveWriteBlockedException(
+                archive.absolutePath,
+                "缓存中转失败：无法把归档复制到 ${STAGE_DIR_NAME}/（${cp.stdout.trim().take(160)}）"
+            )
+        }
+        val result = block(stage)
+        if (result.isFailure) {
+            AppLog.w(TAG, "Stage update failed for ${archive.name}: ${result.exceptionOrNull()?.message}")
+            return null
+        }
+        bridgeFileIntoPlace(stage, archive)
+        return result.getOrNull()
+    }
+
+    /** 中转前置条件：root 可用 + su 读得到缓存；不满足直接给具体原因。 */
+    private fun requireRootBridge(target: File) {
+        if (!RootShell.isAvailable()) {
+            throw ArchiveWriteBlockedException(
+                target.absolutePath,
+                "SELinux 受限目录需要 root 中转，当前没有 root 权限"
+            )
+        }
+        if (!suCanReadStageDir()) {
+            throw ArchiveWriteBlockedException(
+                target.absolutePath,
+                "su 读不到缓存中转目录 ${stageDir().absolutePath}，无法搬运"
+            )
+        }
+    }
+
+    /** 中转用的源列表 + 清理动作。 */
+    private class StagedSources(val sources: List<File>, val cleanup: () -> Unit)
+
+    /** 这个源 App 进程读不到真实字节吗（需要 su 拷到缓存）。 */
+    private fun needsRootStaging(src: File): Boolean =
+        isViewIsolatedPath(src.absolutePath) ||
+            isAdbRestrictedPath(src.absolutePath) ||
+            !src.canRead()
+
+    /**
+     * 受限源（第三方 Android/data、Android/obb、/data/adb，以及 App 读不到的路径）
+     * 先 su cp 到缓存：App 普通 uid 读到的是假 stat / 0 字节流，直接压会得到空归档。
+     * 非受限源原样保留；单个源复制失败就退回原路径（压缩会自己报错，不静默丢内容）。
+     */
+    private suspend fun stageUnreadableSources(sources: List<File>): StagedSources {
+        if (!sources.any { needsRootStaging(it) }) return StagedSources(sources) {}
+        val dir = File(stageDir(), "src_${System.nanoTime()}")
+        if (!dir.mkdirs()) {
+            AppLog.w(TAG, "Stage: cannot create source dir in cache, using original sources")
+            return StagedSources(sources) {}
+        }
+        val mapped = ArrayList<File>(sources.size)
+        for (src in sources) {
+            if (!needsRootStaging(src)) {
+                mapped.add(src)
+                continue
+            }
+            val dst = File(dir, src.name)
+            val r = RootShell.execSu(
+                "cp -d -p -R ${RootShell.shellSingleQuote(src.absolutePath)} " +
+                    "${RootShell.shellSingleQuote(dst.absolutePath)} 2>&1",
+                300_000L
+            )
+            if (r.exitCode != 0 || !dst.exists()) {
+                AppLog.w(TAG, "Stage: source copy failed for ${src.name}: ${r.stdout.trim()}")
+                mapped.add(src)
+            } else {
+                mapped.add(dst)
+            }
+        }
+        return StagedSources(mapped) { suRm(dir.absolutePath) }
     }
 
     // ======================== 删除条目 ========================
 
     /**
      * 从归档中删除指定条目（通用版）。
-     * 纯 ZIP 支持 Java 路径；其他格式需 root。
+     *
+     * 纯 ZIP 支持 Java 路径；受限目录（`/data/adb` 等）走缓存中转；其他格式需 root 二进制。
      */
     suspend fun removeArchiveEntries(
         archive: File, selectionPaths: Collection<String>
     ): Boolean = withContext(Dispatchers.IO) {
         val format = detectFormat(archive)
         if (!format.isKnown()) return@withContext false
-        val result = javaOp.removeEntries(archive, selectionPaths, format)
-        if (result.isSuccess) return@withContext true
-        AppLog.w(TAG, "Java removeEntries failed for $format: ${result.exceptionOrNull()?.message}, trying root...")
-        if (RootShell.isAvailable()) {
-            val rootResult = rootOp.removeEntries(archive, selectionPaths, format)
-            if (rootResult.isSuccess) return@withContext true
-            val rootEx = rootResult.exceptionOrNull()
-            if (rootEx is MissingBinaryException || rootEx is RootExecuteException) {
-                throw rootEx
-            }
-            return@withContext false
+
+        val fast = withChmodWindow(archive) {
+            javaOp.removeEntries(archive, selectionPaths, format)
         }
-        false
+        if (fast is ChmodWindow.Done) {
+            if (fast.value.isSuccess) return@withContext true
+            AppLog.w(
+                TAG,
+                "Java removeEntries failed for $format: ${fast.value.exceptionOrNull()?.message}, " +
+                    if (isSelinuxBlockedError(fast.value.exceptionOrNull())) "fallback to cache bridge"
+                    else "trying root..."
+            )
+            if (!isSelinuxBlockedError(fast.value.exceptionOrNull())) {
+                return@withContext removeEntriesViaRootBinary(archive, selectionPaths, format)
+            }
+        }
+
+        // SELinux 拦住 App 进程：拷到缓存删完再搬回去
+        val stagedOk = runCatching {
+            val stage = newStageFile(archive.name)
+            try {
+                updateArchiveViaStage(archive, stage) { staged ->
+                    javaOp.removeEntries(staged, selectionPaths, format)
+                } != null
+            } finally {
+                suRm(stage.absolutePath)
+            }
+        }.getOrElse { e ->
+            AppLog.e(TAG, "removeEntries cache bridge failed: ${e.message}")
+            false
+        }
+        if (stagedOk) return@withContext true
+
+        removeEntriesViaRootBinary(archive, selectionPaths, format)
+    }
+
+    /** 最后兜底：root 7z 二进制删条目（设备上不一定有）。 */
+    private suspend fun removeEntriesViaRootBinary(
+        archive: File, selectionPaths: Collection<String>, format: ArchiveFormat
+    ): Boolean {
+        if (!RootShell.isAvailable()) return false
+        val rootResult = rootOp.removeEntries(archive, selectionPaths, format)
+        if (rootResult.isSuccess) return true
+        val rootEx = rootResult.exceptionOrNull()
+        if (rootEx is MissingBinaryException || rootEx is RootExecuteException) {
+            throw rootEx
+        }
+        return false
     }
 
     /** 保留旧 API 名：从 ZIP 中删除指定条目。 */
@@ -1208,5 +1520,37 @@ object ArchiveUtils {
                 name == sel
             }
         }
+    }
+}
+
+/**
+ * 「缓存 → SELinux 受限目录」的搬运命令。
+ *
+ * 独立成对象的原因：这段 shell 一旦拼错，真机上只会得到一句 `exitCode=1`，
+ * 拆出来后可以在 JVM 单测里逐条断言（mkdir / mv→cp 兜底 / 原子换名 / chmod / restorecon）。
+ *
+ * 语义：
+ * - `mv` 先走：同一分区（cache 与 /data/adb 都在 /data）纯 rename，最快；
+ * - `mv` 失败（跨分区、或 SELinux 不许跨类型 rename）→ `cp` 兜底；
+ * - 先写 `<目标目录>/.<名字>.bridge_<纳秒>` 再 `mv -f` 换名：目标名上不会出现半成品；
+ * - `chmod 644` + `chown 0:0` + `restorecon`：新文件统一给最保守的权限，并让 SELinux
+ *   按默认策略重新打标（否则会继承到 app 的 context，别的进程依旧读不了）。
+ *
+ * 公开而不是 internal：app 模块的 JVM 单测要能直接断言拼出来的命令。
+ */
+object RootBridgeCommand {
+
+    /** 成功标记：光看 exitCode 不够（`restorecon` 之类失败不该毁掉整次搬运）。 */
+    const val OK_MARKER = "HT_BRIDGE_OK"
+
+    fun build(parentQ: String, stageQ: String, tmpQ: String, targetQ: String): String = buildString {
+        append("mkdir -p $parentQ 2>/dev/null || { echo HT_BRIDGE_MKDIR_FAILED; exit 1; }; ")
+        append("( mv -f $stageQ $tmpQ 2>/dev/null || cp -f $stageQ $tmpQ ) ")
+        append("|| { rm -f $tmpQ; echo HT_BRIDGE_COPY_FAILED; exit 1; }; ")
+        append("mv -f $tmpQ $targetQ || { rm -f $tmpQ; echo HT_BRIDGE_MOVE_FAILED; exit 1; }; ")
+        append("chmod 644 $targetQ 2>/dev/null; ")
+        append("chown 0:0 $targetQ 2>/dev/null; ")
+        append("restorecon $targetQ >/dev/null 2>&1; ")
+        append("echo $OK_MARKER")
     }
 }

@@ -25,6 +25,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -65,6 +66,7 @@ fun AddToZipDialog(
     var level by remember { mutableStateOf(ZipCompressLevel.NORMAL) }
     var processing by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
 
     val chosen = candidates.filter { it.absolutePath in selected }
 
@@ -174,8 +176,13 @@ fun AddToZipDialog(
                     processing = true
                     errorText = null
                     scope.launch {
+                        var blockedPath: String? = null
                         val stats = try {
                             ArchiveUtils.addFilesToZip(zipFile, chosen, level, updateMode)
+                        } catch (e: ArchiveWriteBlockedException) {
+                            blockedPath = e.targetPath
+                            AppLog.w("ArchiveDialog", "add to zip blocked: ${e.message}")
+                            null
                         } catch (e: Exception) {
                             AppLog.e("ArchiveDialog", "add to zip failed", e)
                             null
@@ -185,7 +192,12 @@ fun AddToZipDialog(
                             onCompleted(stats)
                             onDismiss()
                         } else {
-                            errorText = failedText
+                            val path = blockedPath
+                            errorText = if (path != null) {
+                                context.getString(R.string.error_selinux_root_bridge, path)
+                            } else {
+                                failedText
+                            }
                         }
                     }
                 },
@@ -224,6 +236,7 @@ fun RenameZipEntryDialog(
     var processing by remember { mutableStateOf(false) }
     var errorRes by remember { mutableStateOf<Int?>(null) }
     var genericError by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
 
     val validation = ZipEntryPolicy.validateRename(value.text)
 
@@ -267,13 +280,23 @@ fun RenameZipEntryDialog(
                     }
                     processing = true
                     scope.launch {
+                        var blocked = false
                         val ok = try {
                             ArchiveUtils.renameZipEntry(zipFile, entry.zipPath, v.path)
+                        } catch (e: ArchiveWriteBlockedException) {
+                            blocked = true
+                            AppLog.w("ArchiveDialog", "rename entry blocked: ${e.message}")
+                            false
                         } catch (e: Exception) {
                             AppLog.e("ArchiveDialog", "rename entry failed", e)
                             false
                         }
                         processing = false
+                        if (!ok && blocked) {
+                            genericError = context.getString(
+                                R.string.error_selinux_root_bridge, zipFile.absolutePath
+                            )
+                        }
                         if (ok) {
                             onRenamed()
                             onDismiss()

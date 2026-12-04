@@ -23,6 +23,7 @@
          EROFS / "Read-only file system" 必须翻成这条，不能退化成 error_generic。 -->
     <string name="error_readonly_fs">该分区只读（%1$s），无法写入：%2$s</string>
     <string name="error_readonly_fs_unknown">该分区只读，无法写入：%1$s</string>
+    <string name="error_selinux_root_bridge">SELinux 受限目录（/data/adb 等）需 root 中转，写入失败：%1$s</string>
 
     <string name="prop_path">路径：%1$s</string>
     <string name="prop_type">类型：%1$s</string>

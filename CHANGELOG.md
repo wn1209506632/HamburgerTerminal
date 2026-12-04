@@ -1,5 +1,11 @@
 # 更新日志
 
+## 4.0.2 · 2026-12-04
+
+### 修复
+
+- **压缩到 SELinux 受限目录（如 /data/adb）必失败**：`/data/adb` 的 SELinux 类型是 `adb_data_file`，`untrusted_app` 域无论 chmod 成什么都不允许写入（表现为 `EACCES (Permission denied)`）。改为先压到 `cacheDir/archive-stage/` 再由 root 搬运，并对 `添加到压缩包` / `ZIP 内重命名` / `ZIP 内写回文本` / `删除条目` 走同一条中转链路；失败提示带上具体路径与原因。
+
 ## 4.0 · 2026-12-04
 
 ### 新增

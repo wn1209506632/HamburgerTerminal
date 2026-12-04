@@ -269,6 +269,15 @@ fun CompressDialog(
                         } catch (e: MissingBinaryException) {
                             processing = false
                             feedback.error(R.string.error_binary_missing)
+                        } catch (e: ArchiveWriteBlockedException) {
+                            // 路径 + 原因原样给用户：受限目录的失败必须能拿去搜
+                            processing = false
+                            toastErrorWithSub(
+                                context,
+                                context.getString(R.string.error_selinux_root_bridge, e.targetPath),
+                                R.string.error_root_sub
+                            )
+                            AppLog.w("ArchiveDialog", "compress blocked: ${e.message}")
                         } catch (e: RootExecuteException) {
                             processing = false
                             toastErrorWithSub(context, context.getString(R.string.error_root_failed), R.string.error_root_sub)
