@@ -23,6 +23,19 @@ D:/Hermes/cache/runs/20261203-hamburger/phase-p0/
 
 脚本里没有任何 `rm` / 递归删除 / 进程执行；测试源码里出现 `deleteRecursive(` 会被棘轮直接拦下。
 
+## 真机自检：`ht_check.sh`
+
+`ht_check.sh` 是**在真机上**回答「这个环境能不能跑脚本」的那一半门禁：身份 / root / 内置 bash+busybox /
+系统工具 / SELinux / `/data/adb` 读写 / 退出码透传 / 每个 `.sh` 的真身（`\x7fELF` 还是 shebang）。
+
+```bash
+adb push tools/ht_check.sh /sdcard/ && adb shell sh /sdcard/ht_check.sh
+```
+
+也可以直接在 App 的文件列表里打开这个 `.sh` 执行（那样跑的是 App 自己的 PTY + 内置运行时，
+比 `adb shell` 更接近用户现场）。输出整段贴回来，`[FAIL]` / `[MISS]` 行就是问题所在。
+
+
 ## 五道闸
 
 | # | 闸 | 阻断 | 说明 |

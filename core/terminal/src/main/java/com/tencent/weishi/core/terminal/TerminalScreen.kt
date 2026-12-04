@@ -72,7 +72,25 @@ import kotlin.text.Charsets
 
 private fun shellQuote(p: String): String = ShellEscape.shellSingleQuote(p)
 
-/** 读取文件头（应用可读则用 File；否则 su+dd，与 RootShell 一致）。 */
+/** 探测字节数：够读到首行 shebang（含 `#!/data/data/.../bash` 这种长路径），也够判 4 字节魔数。 */
+private const val HEAD_PROBE_BYTES = 256
+
+/**
+ * 经 su 硬读文件头：**不依赖 [RootShell.isAvailable]**。
+ *
+ * 旧路径 [readFileHead] 的第二段挂在 `RootShell.isAvailable()` 后面，这个布尔值会是
+ * 缓存的 false（首启未授权时写过一次），一旦为 false 就整条返回 null，上层只能按扩展名
+ * 猜成「脚本」→ `bash <ELF>` → `Exec format error` → code 255。
+ */
+private fun readFileHeadViaSu(path: String, maxLen: Int): ByteArray? =
+    RootShell.readFilePrefixViaSu(path, maxLen)
+
+/**
+ * 读取文件头，三级回落：
+ * 1. 普通 [File]（应用可读的路径零开销）；
+ * 2. su 硬读（[readFileHeadViaSu]，不看任何缓存布尔值）；
+ * 3. 旧的 RootShell 缓存判定路径（保底）。
+ */
 private fun readFileHead(path: String, maxLen: Int): ByteArray? {
     require(maxLen in 1..8192)
     try {
@@ -84,6 +102,7 @@ private fun readFileHead(path: String, maxLen: Int): ByteArray? {
         }
     } catch (_: Exception) {
     }
+    readFileHeadViaSu(path, maxLen)?.let { if (it.isNotEmpty()) return it }
     if (RootShell.isAvailable()) {
         return RootShell.readFilePrefixAsRoot(path, maxLen)
     }
@@ -128,28 +147,37 @@ private enum class PendingExecKind {
     OTHER
 }
 
+/**
+ * 一条待执行路径的判定结果。
+ *
+ * [interpreter] 是 shebang 里写的解释器绝对路径（`#!/x/y/bash` → `/x/y/bash`）：
+ * 执行链拿它做 `[ -x ]` 实探，决定「直接 exec」还是「内置 bash fallback」。
+ * `#!/usr/bin/env xxx` 这种 PATH 查找形式无法预判，留 null。
+ */
+private data class PendingExec(
+    val kind: PendingExecKind,
+    val interpreter: String? = null
+)
+
 private fun defaultExecKindForPath(path: String): PendingExecKind =
     if (path.endsWith(".sh", ignoreCase = true)) PendingExecKind.SHELL_BASH else PendingExecKind.OTHER
 
-/**
- * 根据魔数 + shebang + 扩展名判断执行方式。
- * `/data/adb` 等路径依赖 [readFileHead] 经 root 读头。
- */
-private fun classifyPendingExecPath(path: String): PendingExecKind {
-    val head4 = readFileHead(path, 4)
-    if (head4 != null && elfMagic(head4)) return PendingExecKind.ELF_BINARY
-    if (path.endsWith(".sh", ignoreCase = true) && head4 != null) {
-        return PendingExecKind.SHELL_BASH
-    }
-    val head = readFileHead(path, 128) ?: return defaultExecKindForPath(path)
-    if (elfMagic(head)) return PendingExecKind.ELF_BINARY
-    val line = firstTextLineFromHead(head) ?: return defaultExecKindForPath(path)
-    if (!line.startsWith("#!")) return defaultExecKindForPath(path)
+/** shebang 行 → 解释器绝对路径；`env` 形式或相对名返回 null。 */
+private fun shebangInterpreter(firstLine: String): String? {
+    val she = firstLine.removePrefix("#!").trim()
+    if (she.isEmpty()) return null
+    val first = she.split(Regex("\\s+")).firstOrNull().orEmpty()
+    if (first.isEmpty() || first == "env" || first.endsWith("/env")) return null
+    return first.takeIf { it.startsWith("/") }
+}
+
+/** shebang 行 → 执行方式（不碰 IO）。 */
+private fun shebangExecKind(line: String): PendingExecKind {
     val she = line.removePrefix("#!").trim().lowercase()
     if (she.contains("python") || she.contains("perl")) return PendingExecKind.OTHER
     if (she.contains("bash") || she.contains("zsh")) return PendingExecKind.SHELL_BASH
     if (she.startsWith("/usr/bin/env ") || she.startsWith("/bin/env ")) {
-        val arg = she.substringAfter("env ").trim().split(Regex("\\s+")).firstOrNull()?.lowercase().orEmpty()
+        val arg = she.substringAfter("env ").trim().split(Regex("\\s+")).firstOrNull().orEmpty()
         if (arg.contains("bash") || arg.contains("zsh")) return PendingExecKind.SHELL_BASH
         if (arg == "sh" || arg.endsWith("/sh") || arg.contains("dash") || arg.contains("ash")) {
             return PendingExecKind.SHELL_POSIX
@@ -158,10 +186,28 @@ private fun classifyPendingExecPath(path: String): PendingExecKind {
     if (she.contains("dash") || she.contains("/bin/sh") || she.contains("/system/bin/sh") ||
         she.contains("mksh") || she.contains("/ash")
     ) {
-        if (she.contains("bash")) return PendingExecKind.SHELL_BASH
-        return PendingExecKind.SHELL_POSIX
+        return if (she.contains("bash")) PendingExecKind.SHELL_BASH else PendingExecKind.SHELL_POSIX
     }
-    return defaultExecKindForPath(path)
+    return PendingExecKind.OTHER
+}
+
+/**
+ * 根据魔数 + shebang + 扩展名判断执行方式；读不到头不再硬猜成「脚本」。
+ *
+ * 判定顺序：
+ * 1. 头 4 字节是 `\x7fELF` → ELF（**这一步以前会因为 su 头读失败而漏判**）；
+ * 2. 首行有 shebang → 按 shebang 的方言定 kind，并把解释器路径带出去实探；
+ * 3. 无 shebang / 完全读不到头 → 按扩展名兜底，但执行链是「先试后 fallback」，
+ *    猜错也不会一错到底（旧实现猜错就是 `bash <ELF>` → 255）。
+ */
+private fun classifyPendingExecPath(path: String): PendingExec {
+    val head = readFileHead(path, HEAD_PROBE_BYTES)
+    if (head != null && elfMagic(head)) return PendingExec(PendingExecKind.ELF_BINARY)
+    val line = head?.let { firstTextLineFromHead(it) }
+    if (line != null && line.startsWith("#!")) {
+        return PendingExec(shebangExecKind(line), shebangInterpreter(line))
+    }
+    return PendingExec(defaultExecKindForPath(path))
 }
 
 /**
@@ -182,21 +228,52 @@ private fun appendExecWithPseudoTty(sb: StringBuilder) {
 }
 
 /**
+ * 终端里回显「实际用了哪种方式」，下次排障一眼看出是直接 exec 还是 fallback。
+ * `printf` 是 shell 内建（mksh/bash/busybox sh 都有），不依赖 busybox 在不在 PATH。
+ */
+private fun execModeTag(label: String): String =
+    "printf '%s\\n' " + ShellEscape.shellSingleQuote("[$label]")
+
+/**
  * 单条命令：只负责「用哪个解释器跑这个路径」。
+ *
+ * 原则：**不猜，改成试**。
+ * - ELF：直接 exec（bash 永远跑不了 ELF，这正是 255 的来源）。
+ * - 有 shebang 的脚本：运行时 `[ -x 解释器 ]` 实探。解释器在（`/system/bin/sh`）就按 shebang
+ *   直接 exec；解释器不在（Termux 的 `/data/data/com.termux/...` 未安装）才走内置 bash。
+ * - 无 shebang：直接交给内置 bash。内核会给 ENOEXEC，若让外层 shell 兜，它会按自己的方言
+ *   （mksh）解释，菜单脚本里的 bash 专有语法必炸。
+ *
+ * 为什么不用 `"$q" 2>/dev/null || bash "$q"` 这种「盲试」：Ctrl+C 中断返回 130 也是非零，
+ * `||` 会立刻把脚本**再跑一遍** —— 对「21MB 自解压 + 清数据」那种脚本是灾难。
+ * 解释器存在性判定是确定性的，不会重复执行。
+ *
  * [bundledBash] 由上游保证非 null —— 这台设备没有系统 bash，
  * 回退裸 `bash <path>` 必然 exit 127，且与脚本自身报错无法区分。
  */
 private fun buildExecShellCommand(
     pendingPath: String,
-    kind: PendingExecKind,
+    exec: PendingExec,
     bundledBash: String
 ): String {
     val q = ShellEscape.shellSingleQuote(pendingPath)
-    return when (kind) {
-        PendingExecKind.ELF_BINARY -> q
-        PendingExecKind.SHELL_BASH -> "${ShellEscape.shellSingleQuote(bundledBash)} $q"
-        PendingExecKind.SHELL_POSIX -> "sh $q"
-        PendingExecKind.OTHER -> "${ShellEscape.shellSingleQuote(bundledBash)} $q"
+    val bashQ = ShellEscape.shellSingleQuote(bundledBash)
+    val interpQ = exec.interpreter?.let { ShellEscape.shellSingleQuote(it) }
+    return when (exec.kind) {
+        PendingExecKind.ELF_BINARY -> "${execModeTag("ELF")}; $q"
+        PendingExecKind.SHELL_BASH -> when {
+            interpQ == null -> "${execModeTag("bash")}; $bashQ $q"
+            else -> "if [ -x $interpQ ]; then ${execModeTag("exec")}; $q; " +
+                "else ${execModeTag("bash fallback")}; $bashQ $q; fi"
+        }
+        PendingExecKind.SHELL_POSIX -> when {
+            interpQ == null -> "${execModeTag("sh")}; sh $q"
+            else -> "if [ -x $interpQ ]; then ${execModeTag("exec")}; $q; " +
+                "else ${execModeTag("sh fallback")}; sh $q; fi"
+        }
+        // python/perl 等：只做最后兜底。bash 跑不了这种文件，秒错，重复执行无害。
+        PendingExecKind.OTHER ->
+            "${execModeTag("exec")}; $q 2>/dev/null || { ${execModeTag("bash fallback")}; $bashQ $q; }"
     }
 }
 
@@ -248,7 +325,7 @@ private fun buildRunPendingPathCommand(
     runAsRoot: Boolean,
     termColumns: Int,
     termRows: Int,
-    execKind: PendingExecKind
+    exec: PendingExec
 ): String {
     val expectedBash = File(embeddedUsrBin, "bash").absolutePath
     val expectedBusybox = File(embeddedUsrBin, "busybox").absolutePath
@@ -269,12 +346,11 @@ private fun buildRunPendingPathCommand(
         return buildUnreadableHintCommand(pendingPath)
     }
 
-    val kind = execKind
     val busyboxAbs = bundledBusybox
     val cwdAssign = ShellEscape.shellAssignPathFromBase64("WISHI_CWD", workDir, busyboxAbs)
     val cwdRef = ShellEscape.shellExpandVar("WISHI_CWD")
     val pathQuoted = ShellEscape.shellSingleQuote(pendingPath)
-    val execCmd = buildExecShellCommand(pendingPath, kind, bundledBash)
+    val execCmd = buildExecShellCommand(pendingPath, exec, bundledBash)
     val cmdAssign = ShellEscape.shellAssignCommandFromBase64("WISHI_CMD", execCmd, busyboxAbs)
     val binDir = shellQuote(embeddedUsrBin)
     return buildString {
@@ -415,7 +491,7 @@ fun TerminalScreen(
                     bash = EmbeddedTermuxEnv.bashPath(context)
                     busybox = EmbeddedTermuxEnv.busyboxPath(context)
                 }
-                val execKind = classifyPendingExecPath(pendingScriptPath)
+                val exec = classifyPendingExecPath(pendingScriptPath)
                 val cmd = buildRunPendingPathCommand(
                     pendingPath = pendingScriptPath,
                     workDir = initialCwd,
@@ -426,12 +502,13 @@ fun TerminalScreen(
                     // 用 PTY 真实行列（stty size），拿不到才退回 dp 估算
                     termColumns = pty.session?.columns?.takeIf { it > 0 } ?: fallbackCols,
                     termRows = pty.session?.rows?.takeIf { it > 0 } ?: fallbackRows,
-                    execKind = execKind
+                    exec = exec
                 )
                 com.tencent.weishi.core.common.AppLog.d(
                     "WeishiTerminal",
                     "runScript cwd=${shellQuote(initialCwd)} root=$runScriptAsRoot extEnv=$scriptExtensionEnv " +
-                        "execKind=$execKind bash=${bash ?: "null"} busybox=${busybox ?: "null"} " +
+                        "execKind=${exec.kind} interp=${exec.interpreter ?: "none"} " +
+                        "bash=${bash ?: "null"} busybox=${busybox ?: "null"} " +
                         "cmdLen=${cmd.length}"
                 )
                 cmd

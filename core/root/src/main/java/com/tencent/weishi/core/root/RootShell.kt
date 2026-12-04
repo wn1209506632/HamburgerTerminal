@@ -535,6 +535,38 @@ object RootShell {
         }
     }
 
+    /**
+     * 不经 [isAvailable] 判定，直接 `su -c` 硬读文件头。
+     *
+     * 为什么要单开一条：执行链分类（ELF / 脚本）必须先拿到头 4 字节，否则只能按扩展名猜。
+     * [readFilePrefixAsRoot] 前面挂着一道 `isAvailable()`：首启还没授权、或 SP 里留着
+     * 上次探测写下的 false 时整条返回 null，调用方只能猜成「脚本」→ `bash <ELF>`
+     * → `Exec format error` → 终端里 code 255。su 到底能不能用，让子进程的真实退出码回答，
+     * 不要让一个缓存布尔值替内核下结论。
+     *
+     * 读取走 `head -c`（toybox 自带），失败再退 `dd bs=1`；两条都走 base64，
+     * 避免二进制头被当文本行吞掉。
+     */
+    fun readFilePrefixViaSu(path: String, maxLen: Int = 4): ByteArray? {
+        if (maxLen <= 0 || maxLen > 4096) return null
+        val q = shellSingleQuote(path)
+        val r = execSuRaw(
+            "head -c $maxLen $q 2>/dev/null | base64 | tr -d '\\r\\n'",
+            timeoutMs = 10_000
+        )
+        val b64 = r.stdout.trim().ifEmpty { null }
+            ?: execSuRaw(
+                "dd if=$q bs=1 count=$maxLen 2>/dev/null | base64 | tr -d '\\r\\n'",
+                timeoutMs = 10_000
+            ).stdout.trim().ifEmpty { null }
+            ?: return null
+        return try {
+            Base64.decode(b64, Base64.DEFAULT).takeIf { it.isNotEmpty() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun chown(path: String, userGroup: String): Boolean {
         if (!isAvailable()) return false
         val p = shellSingleQuote(path)
