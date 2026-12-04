@@ -36,4 +36,6 @@ android {
 
 dependencies {
     testImplementation libs.junit
+    // AppLogger：有界内存队列 + 单线程协程消费（绝不阻塞 UI）
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 }

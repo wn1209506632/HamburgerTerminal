@@ -275,6 +275,8 @@ object RootShell {
         if (SuResolver.isRootedCached() == true) {
             cachedAvailable = true
             cachedAvailableAt = System.currentTimeMillis()
+            // P0 埋点：走了 SP 缓存，没有起子进程
+            AppLog.i(TAG, "root 探测=命中 SP 缓存(true)，未起子进程 hitPath=${lastProbeHitPath ?: "-"}")
             return true
         }
 
@@ -294,18 +296,29 @@ object RootShell {
             if (!ignoreThrottle) {
                 val last = lastProbeAt
                 // 3 秒内已经探过：直接沿用负结论，绝不再起子进程（防风暴）。
-                if (last > 0L && now >= last && now - last < NEGATIVE_PROBE_THROTTLE_MS) return false
+                if (last > 0L && now >= last && now - last < NEGATIVE_PROBE_THROTTLE_MS) {
+                    AppLog.i(TAG, "root 探测=节流命中(3s 内已探过，沿用 false)，未起子进程")
+                    return false
+                }
             }
             lastProbeAt = now
         }
 
+        val startedAt = System.currentTimeMillis()
         val hitPath = runLightProbe(timeoutMs)
         val ok = hitPath != null
+        val cost = System.currentTimeMillis() - startedAt
         synchronized(probeGate) {
             cachedAvailable = ok
             cachedAvailableAt = System.currentTimeMillis()
             if (ok) lastProbeHitPath = hitPath
         }
+        // P0 埋点：结果 + 命中路径 + 耗时 + 是否走了 SP 缓存（这一条是实探，所以 cache=false）
+        AppLog.i(
+            TAG,
+            "root 探测=实探 ok=$ok hitPath=${hitPath ?: "-"} 耗时=${cost}ms cache=false " +
+                "budget=${timeoutMs}ms"
+        )
         if (ok) {
             // 探测成功 → 立刻把结论写回 SP，跨进程/重启都生效（旧实现只写 false，写进去就再没人改）。
             SuResolver.noteRootConfirmed()

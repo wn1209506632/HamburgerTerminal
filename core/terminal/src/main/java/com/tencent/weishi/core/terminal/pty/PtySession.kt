@@ -3,7 +3,9 @@ package com.tencent.weishi.core.terminal.pty
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
+import com.tencent.weishi.core.common.AppLog
 import com.termux.terminal.TerminalColors
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
@@ -47,6 +49,36 @@ class PtySession(private val context: Context) {
         val asRoot: Boolean,
     ) {
         val label: String get() = if (asRoot) "root · $path" else "普通用户 · $path"
+        val command: String get() = (listOf(path) + args).joinToString(" ")
+    }
+
+    /**
+     * 一次启动尝试（候选链的一级）。
+     *
+     * 「会话已结束」这种没头没尾的提示，根因往往就藏在这几个字段里：
+     * - [hasOutput] = false + 秒退 → 子进程根本没起来（su 不存在 / 未授权 / 不支持 -c）；
+     * - [hasOutput] = true + exit != 0 → su 起了但被拒绝，或 shell 自己报错退出；
+     * - [exitStatus] = 0 → 用户自己 exit，或脚本把交互 shell 带走了（P0 已用子 shell 隔开）。
+     */
+    data class Attempt(
+        val index: Int,
+        val total: Int,
+        val label: String,
+        val command: String,
+        val asRoot: Boolean,
+        val startedAtMs: Long,
+        var exitStatus: Int? = null,
+        var hasOutput: Boolean = false,
+        var elapsedMs: Long = 0L,
+        var note: String? = null,
+    ) {
+        /** 给用户看的一行：`#1/3 root · /system/bin/su → 退出码 1（有输出，12ms）` */
+        fun describe(): String {
+            val status = exitStatus?.let { "退出码 $it" } ?: "未结束"
+            val out = if (hasOutput) "有输出" else "无输出"
+            val tail = note?.let { " · $it" }.orEmpty()
+            return "#$index/$total $label → $status（$out，${elapsedMs}ms）$tail"
+        }
     }
 
     companion object {
@@ -54,6 +86,12 @@ class PtySession(private val context: Context) {
 
         /** 默认走 su：libtermux.so 的 forkpty + KernelSU su 已在真机验证（得到 `:/ #`）。 */
         const val DEFAULT_SHELL_PATH = "/system/bin/su"
+
+        /** 兜底 shell：不依赖 root，普通 app uid 一定能执行。 */
+        const val FALLBACK_SHELL_PATH = "/system/bin/sh"
+
+        /** 「秒退」阈值：带输出但这么快就死的，基本是方言不支持 / 没授权，不是用户 exit。 */
+        const val FAST_EXIT_MS = 1500L
 
         /** 默认 transcript 行数（回滚历史，Termux 默认 2000，这里给大一点便于翻日志）。 */
         const val DEFAULT_TRANSCRIPT_ROWS = 5000
@@ -96,28 +134,70 @@ class PtySession(private val context: Context) {
         )
 
         /**
-         * 候选链，按优先级排列；[PtyTerminalView] 在「一个字符都没输出就退出」时自动试下一条。
+         * 候选链，按优先级排列；[PtyTerminalView] 失败时自动试下一条。
+         *
+         * 顺序（P0 修订）：
+         * 1. **用户在设置里手填的 su**（`AppSettings.customSuPath`，经 SuResolver 读 SP，零探测）：
+         *    填错的路径也会被真的试一次，失败照常往下走 —— 这就是「模拟非 root」的验证入口；
+         * 2. `/system/bin/su`（KernelSU / Magisk overlay 出来的）；
+         * 3. `/system/xbin/su`（AOSP / toybox 方言，`su root /system/bin/sh -i`）；
+         * 4. **`/system/bin/sh -i` 无条件兜底**。普通 app 起自己的 shell 完全合法，
+         *    以前这一级挂在「上一级有没有输出」的判断之后，su 一报错整条链就断，
+         *    用户看到的就是光秃秃的「会话已结束」。
          *
          * [ShellSpec.args] **不含 argv[0]**（语义同 [defaultShellArgs]，从 `-c` / `root` / `-i`
          * 开始）；[start] 会用 [argvWithProgramName] 把 `shellPath` 补成 argv[0]。
          *
          * 注意 [File.canExecute] 是**按本应用 uid** 判断的：模拟器上
          * `/system/xbin/su` 是 `-rwsr-x--- root shell`，app 根本执行不了，这里就会被跳过，
-         * 不会白弹一次失败。
+         * 不会白弹一次失败。自定义路径例外 —— 用户明确指定，不做过滤。
          */
-        fun shellCandidates(): List<ShellSpec> = buildList {
-            val binSu = File("/system/bin/su")
-            if (binSu.canExecute()) {
-                add(ShellSpec(binSu.absolutePath, arrayOf("-c", "exec /system/bin/sh -i"), asRoot = true))
+        fun shellCandidates(customSuPath: String? = null): List<ShellSpec> = buildList {
+            val seen = HashSet<String>()
+
+            fun addSpec(spec: ShellSpec) {
+                if (seen.add(spec.command)) add(spec)
             }
-            val xbinSu = File("/system/xbin/su")
-            if (xbinSu.canExecute()) {
-                add(ShellSpec(xbinSu.absolutePath, arrayOf("root", "/system/bin/sh", "-i"), asRoot = true))
+
+            // ① 用户自定义 su
+            if (!customSuPath.isNullOrBlank()) {
+                addSpec(
+                    ShellSpec(customSuPath.trim(), arrayOf("-c", "exec /system/bin/sh -i"), asRoot = true)
+                )
             }
-            val sh = File("/system/bin/sh")
-            if (sh.canExecute()) {
-                add(ShellSpec(sh.absolutePath, arrayOf("-i"), asRoot = false))
+
+            // ② /system/bin/su（KernelSU / Magisk）
+            File(DEFAULT_SHELL_PATH).takeIf { it.canExecute() }?.let {
+                addSpec(ShellSpec(it.absolutePath, arrayOf("-c", "exec /system/bin/sh -i"), asRoot = true))
             }
+
+            // ③ /system/xbin/su（toybox 方言）
+            File("/system/xbin/su").takeIf { it.canExecute() }?.let {
+                addSpec(ShellSpec(it.absolutePath, arrayOf("root", FALLBACK_SHELL_PATH, "-i"), asRoot = true))
+            }
+
+            // ④ 兜底：普通 sh。**不看 canExecute**，永远留在链尾。
+            addSpec(ShellSpec(FALLBACK_SHELL_PATH, arrayOf("-i"), asRoot = false))
+        }
+
+        /**
+         * 这一级失败后要不要继续试下一级。
+         *
+         * 旧条件是「status != 0 && 一个字符都没输出」，于是：su 存在但没授权时会先打印
+         * `Permission denied` 再 exit 1 —— 有输出 → 不回落 → 直接把「会话已结束」甩给用户。
+         * 这就是「执行任意 sh 就会话已结束」的另一半根因。
+         *
+         * 现在的规则：
+         * - 正常退出（0）不换：用户自己 exit，或脚本正常结束；
+         * - **su 候选失败一律往下试**（root 走不通就退回普通用户，这是产品语义）；
+         * - 普通 shell 失败：没输出（根本没起来）或秒退（方言不兼容）才继续。
+         */
+        fun shouldFallback(spec: ShellSpec?, exitStatus: Int, hasOutput: Boolean, elapsedMs: Long): Boolean {
+            if (spec == null) return false
+            if (exitStatus == 0) return false
+            if (spec.asRoot) return true
+            if (!hasOutput) return true
+            return elapsedMs in 0..FAST_EXIT_MS
         }
     }
 
@@ -129,6 +209,15 @@ class PtySession(private val context: Context) {
     private var attachedView: TerminalView? = null
 
     private val client = SessionClient()
+
+    /** 本次（进程内）所有启动尝试，按发生顺序。日志页与失败提示都读它。 */
+    private val attemptHistory = ArrayList<Attempt>()
+
+    /** 最近一次尝试（可能还在跑）。 */
+    val lastAttempt: Attempt? get() = attemptHistory.lastOrNull()
+
+    /** 候选链的完整尝试记录（只读快照）。 */
+    fun attempts(): List<Attempt> = ArrayList(attemptHistory)
 
     /** 会话退出（主线程回调），参数为退出码。su 首次未授权通常 exit=1，需要引导用户去 root 管理器授权后重试。 */
     var onSessionFinished: ((exitStatus: Int) -> Unit)? = null
@@ -189,12 +278,18 @@ class PtySession(private val context: Context) {
      *
      * 调用方必须在 [TerminalView] 已经 add 到窗口后调用（一般放 `view.post {}` 里），
      * 见类注释第 3 条。
+     *
+     * @param attemptNo 这是候选链里的第几条（1 起），只用于日志与失败提示。
+     * @param attemptTotal 候选链总条数。
      */
     fun start(
         view: TerminalView,
         shellPath: String = DEFAULT_SHELL_PATH,
         args: Array<String> = defaultShellArgs(),
         cwd: String = "/",
+        attemptNo: Int = attemptHistory.size + 1,
+        attemptTotal: Int = attemptNo,
+        asRoot: Boolean = shellPath.contains("su"),
     ) {
         attachedView = view
 
@@ -208,6 +303,17 @@ class PtySession(private val context: Context) {
         } else {
             // 上一个会话已退出（例如 su 拒绝授权 exit=1）：先收尸，再建新的
             current?.let { runCatching { it.finishIfRunning() } }
+            hasOutput = false
+            attemptHistory.add(
+                Attempt(
+                    index = attemptNo,
+                    total = attemptTotal.coerceAtLeast(attemptNo),
+                    label = if (asRoot) "root · $shellPath" else "普通用户 · $shellPath",
+                    command = argv.joinToString(" "),
+                    asRoot = asRoot,
+                    startedAtMs = SystemClock.elapsedRealtime(),
+                )
+            )
             TerminalSession(
                 shellPath,
                 cwd,
@@ -217,10 +323,60 @@ class PtySession(private val context: Context) {
                 client,
             ).also {
                 session = it
-                Log.i(TAG, "session created shell=$shellPath args=${argv.contentToString()}")
+                val msg = "PTY 启动 #$attemptNo/$attemptTotal: ${argv.joinToString(" ")} cwd=$cwd"
+                Log.i(TAG, msg)
+                AppLog.i(TAG, msg)
             }
         }
         view.attachSession(target)
+    }
+
+    /**
+     * 会话结束时记账（由 [PtyTerminalView] 在 onSessionFinished 里调用）。
+     * @return 本次失败的描述；没有对应尝试记录时返回 null。
+     */
+    fun recordFinish(exitStatus: Int): Attempt? {
+        val attempt = attemptHistory.lastOrNull() ?: return null
+        if (attempt.exitStatus != null) return attempt // 同一次会话只记一次
+        attempt.exitStatus = exitStatus
+        attempt.elapsedMs = (SystemClock.elapsedRealtime() - attempt.startedAtMs).coerceAtLeast(0L)
+        attempt.hasOutput = hasOutput
+        AppLog.i(
+            TAG,
+            "PTY 结束 #${attempt.index}/${attempt.total} exit=$exitStatus " +
+                "有输出=$hasOutput 耗时=${attempt.elapsedMs}ms cmd=${attempt.command}",
+        )
+        return attempt
+    }
+
+    /**
+     * 往**屏幕缓冲**追加一行提示（不走 PTY、不产生回显）。
+     *
+     * 会话已经退出时 [TerminalSession.write] 是空操作，但 `emulator.append()` 仍然能画 ——
+     * 这就是「在终端里说清楚为什么退出」的落点，不会像注入命令那样把命令行也打成回显。
+     */
+    fun appendNotice(text: String, error: Boolean = false) {
+        val emulator = session?.emulator ?: return
+        val payload = buildString {
+            append("\r\n")
+            if (error) append("\u001b[31m")
+            text.split('\n').forEachIndexed { i, line ->
+                if (i > 0) append("\r\n")
+                append(line)
+            }
+            if (error) append("\u001b[0m")
+            append("\r\n")
+        }
+        val bytes = payload.toByteArray(Charsets.UTF_8)
+        runCatching { emulator.append(bytes, bytes.size) }
+            .onFailure { AppLog.w(TAG, "appendNotice failed: ${it.message}") }
+        attachedView?.onScreenUpdated()
+    }
+
+    /** 逐级失败原因（每级一行），失败时贴到终端与日志里。 */
+    fun failureReport(): List<String> {
+        if (attemptHistory.isEmpty()) return listOf("没有可用的 shell 候选（/system/bin/sh 也不存在？）")
+        return attemptHistory.map { it.describe() }
     }
 
     /** 向 PTY 写字符串（UTF-8）。注意 `TerminalSession` 没有 `write(byte[])`。 */
@@ -274,7 +430,9 @@ class PtySession(private val context: Context) {
 
         override fun onSessionFinished(session: TerminalSession?) {
             val exitStatus = session?.exitStatus ?: -1
+            val detail = recordFinish(exitStatus)?.describe() ?: "无尝试记录"
             Log.i(TAG, "session finished pid=${session?.pid} exit=$exitStatus")
+            AppLog.i(TAG, "PTY 进程退出 pid=${session?.pid} exit=$exitStatus 明细=$detail")
             this@PtySession.onSessionFinished?.invoke(exitStatus)
         }
 

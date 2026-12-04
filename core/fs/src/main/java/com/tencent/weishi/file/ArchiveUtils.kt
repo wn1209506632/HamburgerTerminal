@@ -203,19 +203,48 @@ object ArchiveUtils {
         archive: File, targetDir: File,
         onProgress: ((Long, Long) -> Unit)? = null
     ): Boolean = withContext(Dispatchers.IO) {
+        val startedAt = System.currentTimeMillis()
         val format = detectFormat(archive)
-        if (!format.isKnown()) return@withContext false
+        // P0 埋点：源 / 目标 / 格式 / 走哪条链（副本 or 中转 or 直读）
+        val route = when {
+            !format.isKnown() -> "unknown-format"
+            isAdbRestrictedPath(targetDir.absolutePath) -> "adb-restricted-root"
+            isViewIsolatedPath(archive.absolutePath) -> "isolated-source"
+            needRootForWrite(targetDir.absolutePath) -> "root-chmod"
+            format.isJavaReadable() -> "java-direct"
+            else -> "java-unsupported"
+        }
+        AppLog.i(TAG, "解压开始 src=${archive.absolutePath} dst=${targetDir.absolutePath} format=$format route=$route")
+        val ok = try {
+            extractArchiveInner(archive, targetDir, format, onProgress)
+        } catch (e: Exception) {
+            AppLog.e(TAG, "解压异常 src=${archive.absolutePath} dst=${targetDir.absolutePath}", e)
+            logIfPermissionFailure("extract", targetDir.absolutePath, e)
+            false
+        }
+        AppLog.i(
+            TAG,
+            "解压结束 ok=$ok 耗时=${System.currentTimeMillis() - startedAt}ms " +
+                "route=$route src=${archive.absolutePath} dst=${targetDir.absolutePath}"
+        )
+        ok
+    }
 
+    /** [extractArchive] 的实现体：只做分流，埋点在外层统一做。 */
+    private suspend fun extractArchiveInner(
+        archive: File, targetDir: File, format: ArchiveFormat,
+        onProgress: ((Long, Long) -> Unit)?,
+    ): Boolean {
         // ★★ 最高优先级：目标在 /data/adb 等 SELinux 高度受限目录 → 四层专用链路
         if (isAdbRestrictedPath(targetDir.absolutePath)) {
-            return@withContext extractToAdbRestricted(
+            return extractToAdbRestricted(
                 archive, targetDir, format, onProgress, false, emptyList()
             )
         }
 
         // ★ 源文件在隔离目录：app 进程打不开源压缩包，源侧必须 root 处理
         if (isViewIsolatedPath(archive.absolutePath)) {
-            return@withContext extractFromIsolatedSource(archive, targetDir, format, onProgress, false)
+            return extractFromIsolatedSource(archive, targetDir, format, onProgress, false)
         }
 
         // 源在 /data/adb 等 SELinux 受限目录：先用 su 拷的可读副本（只读出，不写归档）
@@ -223,21 +252,47 @@ object ArchiveUtils {
 
         if (needRootForWrite(targetDir.absolutePath)) {
             // 受限目标目录：走 root-chmod 主路径
-            return@withContext stagedExtractRootChmod(readArchive, targetDir, format, onProgress, false)
+            return stagedExtractRootChmod(readArchive, targetDir, format, onProgress, false)
         }
 
         // 普通目录：直接 Java
         if (format.isJavaReadable()) {
             val result = javaOp.extractAll(readArchive, targetDir, format, onProgress)
-            if (result.isSuccess) return@withContext true
+            if (result.isSuccess) return true
             AppLog.w(TAG, "Java extractAll failed: ${result.exceptionOrNull()?.message}")
         }
-        false
+        return false
     }
 
     /** 保留旧 API 名：解压 ZIP。现在内部支持所有格式。 */
     suspend fun extractZip(zipFile: File, targetDir: File): Boolean =
         extractArchive(zipFile, targetDir)
+
+    /**
+     * 权限类失败的统一埋点：EROFS / EACCES / SELinux。
+     *
+     * 这三类是「看起来莫名其妙」的失败主因（目标在只读分区、模式位不对、SELinux 策略拦截），
+     * 用户看到的只有「操作失败」，日志里必须带上**路径 + 具体 errno 文本**才能定位。
+     */
+    internal fun logIfPermissionFailure(op: String, path: String, e: Throwable?) {
+        if (e == null) return
+        val text = buildString {
+            var cur: Throwable? = e
+            var depth = 0
+            while (cur != null && depth < 5) {
+                append(cur.message ?: "").append(' ')
+                cur = cur.cause
+                depth++
+            }
+        }
+        val kind = when {
+            text.contains("EROFS", true) || text.contains("Read-only", true) -> "EROFS(只读分区)"
+            text.contains("EACCES", true) || text.contains("Permission denied", true) -> "EACCES(权限不足)"
+            text.contains("SELinux", true) || text.contains(" avc", true) -> "SELinux 拦截"
+            else -> return
+        }
+        AppLog.e("ArchiveUtils", "权限失败[$kind] op=$op path=$path detail=${e.message}", e)
+    }
 
     /**
      * 解压归档内指定条目（通用版）。
@@ -996,14 +1051,49 @@ object ArchiveUtils {
         level: ZipCompressLevel = ZipCompressLevel.NORMAL,
         onProgress: ((Long, Long) -> Unit)? = null
     ): Boolean = withContext(Dispatchers.IO) {
-        if (!format.isJavaWritable()) return@withContext false
+        val startedAt = System.currentTimeMillis()
+        val route = when {
+            !format.isJavaWritable() -> "unsupported-format"
+            needRootForWrite(targetArchive.absolutePath) -> "root-chmod-or-stage"
+            else -> "java-direct"
+        }
+        // P0 埋点：源的第一个 + 数量、目标、格式、级别、路线
+        AppLog.i(
+            TAG,
+            "压缩开始 n=${sources.size} first=${sources.firstOrNull()?.absolutePath ?: "-"} " +
+                "dst=${targetArchive.absolutePath} format=$format level=$level route=$route"
+        )
+        val ok = try {
+            compressArchiveInner(sources, targetArchive, format, level, onProgress)
+        } catch (e: Exception) {
+            AppLog.e(TAG, "压缩异常 dst=${targetArchive.absolutePath}", e)
+            logIfPermissionFailure("compress", targetArchive.absolutePath, e)
+            false
+        }
+        AppLog.i(
+            TAG,
+            "压缩结束 ok=$ok 耗时=${System.currentTimeMillis() - startedAt}ms " +
+                "dst=${targetArchive.absolutePath} route=$route"
+        )
+        ok
+    }
+
+    /** [compressArchive] 的实现体：埋点在外层统一做。 */
+    private suspend fun compressArchiveInner(
+        sources: List<File>, targetArchive: File,
+        format: ArchiveFormat,
+        level: ZipCompressLevel,
+        onProgress: ((Long, Long) -> Unit)?,
+    ): Boolean {
+        if (!format.isJavaWritable()) return false
 
         // 源本身在受限目录（/data/adb、第三方 Android/data）时 App 读不到真实字节，
         // 先 su cp 到缓存再压；否则会静默产出空归档。
         val staged = stageUnreadableSources(sources)
         try {
             if (needRootForWrite(targetArchive.absolutePath)) {
-                return@withContext stagedCompressRootChmod(
+                AppLog.i(TAG, "压缩走中转：dst 在受限目录，源副本=${staged.sources.firstOrNull()?.absolutePath}")
+                return stagedCompressRootChmod(
                     staged.sources, targetArchive, format, level, onProgress
                 )
             }
@@ -1012,10 +1102,10 @@ object ArchiveUtils {
             val result = javaOp.createArchive(targetArchive, staged.sources, format, onProgress, level)
             if (result.isSuccess) {
                 ArchiveReadCache.invalidate(targetArchive)
-                return@withContext true
+                return true
             }
             AppLog.w(TAG, "Java compress failed: ${result.exceptionOrNull()?.message}")
-            false
+            return false
         } finally {
             staged.cleanup()
         }

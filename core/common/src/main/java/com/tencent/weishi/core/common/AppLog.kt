@@ -3,33 +3,41 @@ package com.tencent.weishi.core.common
 import android.util.Log
 
 /**
- * 统一日志。
+ * 统一日志入口。
  *
- * - Debug 构建：d/v/i 全开，w/e 原样输出（调试不受影响）。
- * - Release 构建：d/v/i 静默；w/e 保留但先做路径脱敏——`/data/data/<pkg>/...`、
- *   `/sdcard/...` 这类绝对路径压缩成 basename，避免 logcat 被第三方日志采集器读走时泄露目录结构。
+ * - logcat：Debug 构建 d/v/i 全开，w/e 原样输出；Release 构建 d/v/i 静默，w/e 先做路径脱敏
+ *   （`/data/data/<pkg>/...`、`/sdcard/...` 压成 basename），避免被第三方日志采集器读走目录结构。
+ * - **落盘**：[AppLogger] 一律写（debug/release 都写），文件在 `filesDir/logs/`，路径**不脱敏**
+ *   —— 那是应用私有目录，排查时就靠它看真实路径。
+ *
+ * 也就是说 Release 下 `AppLog.i()` 不会出现在 logcat，但一定在日志文件里。这是 P0 的核心诉求：
+ * 用户机器上没有 adb，只能靠 ⋮ 菜单里的日志页把现场捞出来。
  */
 object AppLog {
     fun d(tag: String, message: String) {
         if (BuildConfig.DEBUG) Log.d(tag, message)
+        AppLogger.d(tag, message)
     }
 
     fun v(tag: String, message: String) {
         if (BuildConfig.DEBUG) Log.v(tag, message)
+        AppLogger.v(tag, message)
     }
 
     fun i(tag: String, message: String) {
         if (BuildConfig.DEBUG) Log.i(tag, message)
+        AppLogger.i(tag, message)
     }
 
     fun w(tag: String, message: String, tr: Throwable? = null) {
-        val msg = sanitize(message)
-        if (tr != null) Log.w(tag, msg, tr) else Log.w(tag, msg)
+        if (tr != null) Log.w(tag, sanitize(message), tr) else Log.w(tag, sanitize(message))
+        // 文件里保留原始消息与完整堆栈：脱敏只针对 logcat
+        AppLogger.w(tag, message, tr)
     }
 
     fun e(tag: String, message: String, tr: Throwable? = null) {
-        val msg = sanitize(message)
-        if (tr != null) Log.e(tag, msg, tr) else Log.e(tag, msg)
+        if (tr != null) Log.e(tag, sanitize(message), tr) else Log.e(tag, sanitize(message))
+        AppLogger.e(tag, message, tr)
     }
 
     /**

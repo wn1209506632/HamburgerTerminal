@@ -186,6 +186,7 @@ private fun DualPaneFileScreenBody(
     // 底栏书签按钮：自增信号 → 侧栏展开并滚到书签分组（旧弹窗入口已删，全 App 只剩侧栏这一套书签 UI）
     var bookmarksFocusSignal by remember { mutableIntStateOf(0) }
     var dialogSettings by remember { mutableStateOf(false) }
+    var showAppLog by remember { mutableStateOf(false) }
     var overflowOpen by remember { mutableStateOf(false) }
     // B6 详情模式：文件名多行显示（默认单行固定行高，保证滑选区间按真实行索引算得准）
     var detailMode by rememberSaveable { mutableStateOf(false) }
@@ -676,6 +677,13 @@ private fun DualPaneFileScreenBody(
                                     refresh()
                                 })
                                 HorizontalDivider()
+                                // P0：日志入口（用户点名要的第一项）——放在「刷新」下面单独一组，
+                                // 出问题时不用连电脑抓 logcat
+                                DropdownMenuItem(text = { Text(stringResource(R.string.menu_logs)) }, onClick = {
+                                    overflowOpen = false
+                                    showAppLog = true
+                                })
+                                HorizontalDivider()
                                 DropdownMenuItem(text = { Text(stringResource(R.string.menu_add_bookmark)) }, onClick = {
                                     overflowOpen = false
                                     settings.addBookmark(vm.dirOf(vm.activePane).absolutePath)
@@ -1012,6 +1020,11 @@ private fun DualPaneFileScreenBody(
         propsRefreshTick = propsRefreshTick,
         onDarkThemeChange = onDarkThemeChange
     )
+
+    // ── 日志页（⋮ → 日志）：全屏、倒序、可复制/清空/分享 ──
+    if (showAppLog) {
+        AppLogDialog(onDismiss = { showAppLog = false })
+    }
 
     // ── P3-B2b 搜索：对话框 → 结果页 ──
     // 搜索起点固定为「按下搜索时」活动栏的目录：结果页里回看时仍显示这个路径。

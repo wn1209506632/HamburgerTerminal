@@ -55,6 +55,7 @@ import com.tencent.weishi.core.common.ShellEscape
 import com.tencent.weishi.core.prefs.TerminalPrefs
 import com.tencent.weishi.core.res.R
 import com.tencent.weishi.core.root.RootShell
+import com.tencent.weishi.core.root.SuResolver
 import com.tencent.weishi.core.terminal.pty.PtySession
 import com.tencent.weishi.core.terminal.ui.PtyTerminalHandle
 import com.tencent.weishi.core.terminal.ui.PtyTerminalView
@@ -221,10 +222,31 @@ private fun classifyPendingExecPath(path: String): PendingExec {
  *   实测报 `script: sh: No such file or directory`，整条链死在最后一步；
  * - 真 PTY 里再开一层 pty 会让菜单程序的 winsize / 前台进程组归属错乱。
  *
+ * P0 追加（「执行任意 sh 就会话已结束」的主修）：
+ * 1. **子 shell 隔离**：`( eval "$WISHI_CMD" )`。魔改菜单脚本结尾基本都是 `exit`，
+ *    在交互 shell 里直接 eval 会把**我们自己**的 shell 一起带走 → 终端只剩
+ *    「会话已结束（退出码 0）」。放进子 shell 后，脚本 exit 只结束子 shell。
+ * 2. **回显退出码与耗时**：`[脚本退出码=N 耗时=Ms]`，用户与日志都能一眼对时序。
+ * 3. **同一条结果写进日志文件**：脚本是子进程，Kotlin 侧看不到它的退出码，
+ *    所以让 shell 自己在结束时追加一行（`I/ScriptJob`），格式与 [AppLogger] 一致。
+ *
  * 其余判定逻辑（ELF/bash/POSIX 分类、内置运行时缺失的中文提示、base64 路径注入）一行没动。
  */
-private fun appendExecWithPseudoTty(sb: StringBuilder) {
-    sb.append("eval \"\$WISHI_CMD\" 2>&1")
+private fun appendExecWithPseudoTty(sb: StringBuilder, pathQuoted: String, logPath: String?) {
+    sb.append("WISHI_T0=\$(date +%s); ")
+    // 子 shell：脚本里 exit / exec 只影响它自己，交互会话活着
+    sb.append("( eval \"\$WISHI_CMD\" 2>&1 ); WISHI_RC=\$?; ")
+    sb.append("WISHI_T1=\$(date +%s); WISHI_DUR=\$((WISHI_T1-WISHI_T0)); ")
+    sb.append("printf '\\n[脚本退出码=%s 耗时=%ss]\\n' \"\$WISHI_RC\" \"\$WISHI_DUR\"")
+    if (!logPath.isNullOrBlank()) {
+        // 与 AppLogger.format 同样的行首格式，日志页里排序/对齐不会错乱
+        sb.append("; printf '%s I/ScriptJob  退出码=%s 耗时=%ss 路径=%s\\n' ")
+            .append("\"\$(date '+%Y-%m-%d %H:%M:%S.000')\" \"\$WISHI_RC\" \"\$WISHI_DUR\" ")
+            .append(pathQuoted)
+            .append(" >> ")
+            .append(ShellEscape.shellSingleQuote(logPath))
+            .append(" 2>/dev/null")
+    }
 }
 
 /**
@@ -260,15 +282,21 @@ private fun buildExecShellCommand(
     val bashQ = ShellEscape.shellSingleQuote(bundledBash)
     val interpQ = exec.interpreter?.let { ShellEscape.shellSingleQuote(it) }
     return when (exec.kind) {
-        PendingExecKind.ELF_BINARY -> "${execModeTag("ELF")}; $q"
+        // ELF：只能直接 exec。挂在 noexec 分区（/sdcard 是典型）或被 SELinux 拦时
+        // 会得到 126/127，这里顺手把原因说清楚，别让用户以为脚本坏了。
+        PendingExecKind.ELF_BINARY ->
+            "${execModeTag("ELF")}; $q || printf '%s\\n' '[ELF 执行失败：可能位于 noexec 分区（如 /sdcard）或被 SELinux 拦截，可先复制到 /data/local/tmp 再执行]'"
         PendingExecKind.SHELL_BASH -> when {
             interpQ == null -> "${execModeTag("bash")}; $bashQ $q"
-            else -> "if [ -x $interpQ ]; then ${execModeTag("exec")}; $q; " +
+            // 解释器存在时**显式调用解释器**而不是依赖 exec 位：
+            // /sdcard 是 noexec 挂载（还有 SELinux 对 untrusted_app 的 exec 限制），
+            // 直接 `$q` 会 EACCES（126），脚本一行都跑不到。`bash 路径` 只需要读权限。
+            else -> "if [ -x $interpQ ]; then ${execModeTag("interp")}; $interpQ $q; " +
                 "else ${execModeTag("bash fallback")}; $bashQ $q; fi"
         }
         PendingExecKind.SHELL_POSIX -> when {
             interpQ == null -> "${execModeTag("sh")}; sh $q"
-            else -> "if [ -x $interpQ ]; then ${execModeTag("exec")}; $q; " +
+            else -> "if [ -x $interpQ ]; then ${execModeTag("interp")}; $interpQ $q; " +
                 "else ${execModeTag("sh fallback")}; sh $q; fi"
         }
         // python/perl 等：只做最后兜底。bash 跑不了这种文件，秒错，重复执行无害。
@@ -325,7 +353,8 @@ private fun buildRunPendingPathCommand(
     runAsRoot: Boolean,
     termColumns: Int,
     termRows: Int,
-    exec: PendingExec
+    exec: PendingExec,
+    logPath: String? = null,
 ): String {
     val expectedBash = File(embeddedUsrBin, "bash").absolutePath
     val expectedBusybox = File(embeddedUsrBin, "busybox").absolutePath
@@ -364,9 +393,10 @@ private fun buildRunPendingPathCommand(
         append(cwdAssign).append("; ")
         append(cmdAssign).append("; ")
         append("cd ").append(cwdRef).append(" && ")
-        // 不再 2>/dev/null：chmod 真出错就让它在终端里说出来
-        append("chmod +x ").append(pathQuoted).append(" && ")
-        appendExecWithPseudoTty(this)
+        // chmod 不再卡死链条：/sdcard（FUSE）上 chmod +x 常常 EPERM，但解释器只要读权限。
+        // 真需要 exec 位的是 ELF，那类失败由下面的 exec 分支自己回显原因。
+        append("chmod +x ").append(pathQuoted).append(" 2>/dev/null; ")
+        appendExecWithPseudoTty(this, pathQuoted, logPath)
     }
 }
 
@@ -390,13 +420,16 @@ fun TerminalScreen(
     pendingScriptPath: String = "",
     runScriptAsRoot: Boolean = false,
     scriptExtensionEnv: Boolean = false,
+    handle: PtyTerminalHandle? = null,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
     val sysClipboard = remember {
         context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     }
-    val pty = remember(context) { PtyTerminalHandle() }
+    val internalPty = remember(context) { PtyTerminalHandle() }
+    /** 外部传入句柄（自动化探针/测试用）；默认自建。 */
+    val pty = handle ?: internalPty
     val snackbar = remember { SnackbarHostState() }
     val uiScope = rememberCoroutineScope()
 
@@ -426,8 +459,22 @@ fun TerminalScreen(
     val fallbackCols = remember(cfg) { max(40, cfg.screenWidthDp / 6).coerceAtMost(200) }
     val fallbackRows = remember(cfg) { max(20, cfg.screenHeightDp / 14).coerceAtMost(120) }
 
-    // 候选链在页面级算一次：su 方言按设备探测，失败自动回落（见 PtySession.shellCandidates）
-    val shellCandidates = remember { PtySession.shellCandidates() }
+    // 候选链在页面级算一次：su 方言按设备探测，失败自动回落（见 PtySession.shellCandidates）。
+    // 自定义 su 路径（设置里手填的）优先入链：填错的路径也会被真的试一次，
+    // 失败照常回落到 /system/bin/sh —— 这也是「模拟非 root」的验证入口。
+    val shellCandidates = remember {
+        val custom = SuResolver.persistedCustomPath().takeIf { SuResolver.hasPersistedCustomPath() }
+        PtySession.shellCandidates(custom).also { list ->
+            com.tencent.weishi.core.common.AppLog.i(
+                "WeishiTerminal",
+                "shell 候选链(${list.size} 级): " + list.joinToString(" | ") { it.command } +
+                    " · 自定义su=${custom ?: "无"}"
+            )
+        }
+    }
+
+    // 候选链全挂时的横幅（替代过去那句没头没尾的「会话已结束」）
+    var sessionFailure by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
 
     val fgColor = Color(fgArgb or (0xFFL shl 24))
     val bgColor = Color(bgArgb or (0xFFL shl 24))
@@ -492,6 +539,7 @@ fun TerminalScreen(
                     busybox = EmbeddedTermuxEnv.busyboxPath(context)
                 }
                 val exec = classifyPendingExecPath(pendingScriptPath)
+                val logPath = com.tencent.weishi.core.common.AppLogger.currentFile()?.absolutePath
                 val cmd = buildRunPendingPathCommand(
                     pendingPath = pendingScriptPath,
                     workDir = initialCwd,
@@ -502,14 +550,17 @@ fun TerminalScreen(
                     // 用 PTY 真实行列（stty size），拿不到才退回 dp 估算
                     termColumns = pty.session?.columns?.takeIf { it > 0 } ?: fallbackCols,
                     termRows = pty.session?.rows?.takeIf { it > 0 } ?: fallbackRows,
-                    exec = exec
+                    exec = exec,
+                    logPath = logPath,
                 )
-                com.tencent.weishi.core.common.AppLog.d(
+                // 关键路径埋点：判定类型 / 解释器 / 完整执行命令 / 运行时 / 日志落点。
+                // release 也写（AppLog → AppLogger），出事时直接翻 ⋮ → 日志。
+                com.tencent.weishi.core.common.AppLog.i(
                     "WeishiTerminal",
-                    "runScript cwd=${shellQuote(initialCwd)} root=$runScriptAsRoot extEnv=$scriptExtensionEnv " +
-                        "execKind=${exec.kind} interp=${exec.interpreter ?: "none"} " +
-                        "bash=${bash ?: "null"} busybox=${busybox ?: "null"} " +
-                        "cmdLen=${cmd.length}"
+                    "runScript path=$pendingScriptPath kind=${exec.kind} " +
+                        "interp=${exec.interpreter ?: "none"} root=$runScriptAsRoot extEnv=$scriptExtensionEnv " +
+                        "cwd=$initialCwd bash=${bash ?: "null"} busybox=${busybox ?: "null"} " +
+                        "cmd=$cmd log=$logPath"
                 )
                 cmd
             }
@@ -581,6 +632,18 @@ fun TerminalScreen(
                 .fillMaxSize()
                 .background(bgColor)
         ) {
+            // 候选链全挂 / 会话非正常退出：把逐级原因摆在终端上方，别再只说「会话已结束」
+            sessionFailure?.let { (reasons, status) ->
+                SessionFailureBanner(
+                    reasons = reasons,
+                    exitStatus = status,
+                    onRestart = {
+                        sessionFailure = null
+                        pty.restart()
+                    },
+                    onDismiss = { sessionFailure = null },
+                )
+            }
             PtyTerminalView(
                 modifier = Modifier
                     .weight(1f)
@@ -602,6 +665,10 @@ fun TerminalScreen(
                         )
                         if (result == SnackbarResult.ActionPerformed) pty.restart()
                     }
+                },
+                onSessionFailure = { reasons, status ->
+                    // 不再用「会话已结束（退出码 N）」一言带过：横幅里逐级列出失败原因
+                    sessionFailure = reasons to status
                 },
             )
             if (!compactForIme) {
@@ -784,3 +851,52 @@ fun TerminalScreen(
 
 /** 8–24sp 直接取整进位（12.7sp → 13sp），避免四舍五入把 12.sp 的默认字号压回 12 以下的观感。 */
 private fun Float.roundToIntForTextSize(): Int = kotlin.math.round(this).toInt().coerceIn(8, 24)
+
+/**
+ * 会话失败横幅：候选链全挂时贴在终端上方。
+ *
+ * 以前这种情况只有一句 Snackbar「会话已结束（退出码 1）」，用户和开发者都拿不到信息。
+ * 现在把 [reasons]（每级一行：谁、退出码、有没有输出、耗时）直接摆出来，并给一个明确的
+ * 「重启终端」按钮 —— 用户刚在 root 管理器里点了授权后，一按就能重走完整候选链。
+ */
+@Composable
+private fun SessionFailureBanner(
+    reasons: List<String>,
+    exitStatus: Int,
+    onRestart: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val bg = Color(0xFF3A1414)
+    val fg = Color(0xFFFFB4AB)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(bg)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        Text(
+            text = "终端启动失败（退出码 $exitStatus）",
+            color = fg,
+            style = MaterialTheme.typography.titleSmall
+        )
+        reasons.forEach { line ->
+            Text(
+                text = "· $line",
+                color = fg,
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.padding(top = 2.dp)
+            )
+        }
+        Row(
+            modifier = Modifier.padding(top = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            TextButton(onClick = onRestart) {
+                Text(stringResource(R.string.terminal_session_restart), color = fg)
+            }
+            TextButton(onClick = onDismiss) {
+                Text("收起", color = fg)
+            }
+        }
+    }
+}

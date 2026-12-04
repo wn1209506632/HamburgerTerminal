@@ -21,12 +21,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import com.tencent.weishi.core.common.AppLog
 import com.tencent.weishi.core.terminal.pty.PtySession
 import com.tencent.weishi.core.terminal.pty.PtyViewClient
 import com.termux.view.TerminalView
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.roundToInt
+
+private const val TAG = "PtyTerminalView"
 
 /**
  * Compose ↔ 真 PTY 之间的句柄（P4-2）。
@@ -151,7 +154,9 @@ class PtyTerminalHandle {
  * @param foregroundArgb / backgroundArgb 主题色；null = 用 Termux 默认。
  * @param applyInsets 宿主已经处理 insets 时置 false，避免双重留白。
  * @param handle 页面层用来写命令/改字号/唤起键盘的句柄；不传则内部自建（外部拿不到）。
- * @param onSessionFinished 会话退出，参数为 exit status（su 未授权通常 1）。
+ * @param onSessionFinished 会话正常退出（退出码 0 / 用户 exit），参数为 exit status。
+ * @param onSessionFailure 候选链**全部**失败：参数是逐级失败原因（每级一行）+ 最后退出码。
+ *        页面据此显示醒目横幅并提供「重启」，替代过去那句没头没尾的「会话已结束」。
  * @param onSessionReady 会话 attach 完成（PTY 已 spawn 或即将 spawn）。
  */
 @Composable
@@ -166,6 +171,7 @@ fun PtyTerminalView(
     applyInsets: Boolean = true,
     handle: PtyTerminalHandle? = null,
     onSessionFinished: (exitStatus: Int) -> Unit = {},
+    onSessionFailure: (reasons: List<String>, exitStatus: Int) -> Unit = { _, _ -> },
     onSessionReady: ((PtySession) -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -174,6 +180,7 @@ fun PtyTerminalView(
     val h = handle ?: internalHandle
 
     val latestOnFinished by rememberUpdatedState(onSessionFinished)
+    val latestOnFailure by rememberUpdatedState(onSessionFailure)
     val latestOnReady by rememberUpdatedState(onSessionReady)
 
     // 候选链：调用方不传就按 shellPath/args 造一条，旧签名照常可用
@@ -205,28 +212,72 @@ fun PtyTerminalView(
 
     DisposableEffect(session) {
         session.onSessionFinished = { status ->
-            val next = candidateIndex.get() + 1
+            val idx = candidateIndex.get()
+            val spec = candidates.getOrNull(idx)
+            val attempt = session.lastAttempt
+            val next = idx + 1
+            // 是否还有下一条 / 该不该换：判定规则集中在 PtySession.shouldFallback
+            // （su 失败一律回落；普通 shell 只在「没输出 / 秒退」时回落）。
+            val canRetry = next < candidates.size &&
+                PtySession.shouldFallback(spec, status, session.hasOutput, attempt?.elapsedMs ?: 0L)
             val tv = terminalView
-            // 只有「一个字符都没输出就非 0 退出」才换候选：su 没授权 / 不支持 -c 都是这种形态；
-            // 正常 exit 1（脚本自己失败）不能重开 shell，否则用户看到的是莫名其妙的第二个提示符。
-            val canRetry = status != 0 && !session.hasOutput && next < candidates.size && tv != null
-            if (canRetry) {
+            if (canRetry && tv != null) {
+                val reason = attempt?.describe() ?: "#${idx + 1} exit=$status"
+                val nextSpec = candidates[next]
+                AppLog.w(TAG, "PTY 候选 #${idx + 1} 失败（$reason），回落到 ${nextSpec.label}")
                 candidateIndex.set(next)
                 tv.post {
                     if (disposed.get()) return@post
-                    val spec = candidates[next]
-                    session.start(tv, spec.path, spec.args)
+                    session.start(
+                        tv,
+                        nextSpec.path,
+                        nextSpec.args,
+                        attemptNo = next + 1,
+                        attemptTotal = candidates.size,
+                        asRoot = nextSpec.asRoot,
+                    )
                     tv.requestFocus()
                     latestOnReady?.invoke(session)
+                    // 在终端里说明「为什么换了 shell」：写屏幕缓冲区，不产生命令行回显
+                    tv.postDelayed({
+                        if (!disposed.get()) {
+                            session.appendNotice(
+                                "⚠ 上一个启动方式失败：$reason\n" +
+                                    "→ 已改用 ${nextSpec.label}" +
+                                    (if (nextSpec.asRoot) "" else "（提示符是 \$ 表示普通用户权限）")
+                            )
+                        }
+                    }, 400L)
                 }
             } else {
-                latestOnFinished(status)
+                // 没有下一条可试：把每一级的失败原因逐行贴进终端，别再只甩一句「会话已结束」
+                val report = session.failureReport()
+                val text = buildString {
+                    append("[进程已退出，退出码=$status]\n")
+                    if (report.size > 1 || status != 0) {
+                        append("启动方式逐条结果：\n")
+                        report.forEach { append("  $it\n") }
+                        append("点右上角「重启终端」重试；详细日志见 ⋮ → 日志")
+                    }
+                }
+                AppLog.e(TAG, "PTY 会话结束且无候选可回落：\n$text")
+                tv?.post {
+                    if (!disposed.get()) session.appendNotice(text, error = status != 0)
+                }
+                if (status != 0) {
+                    latestOnFailure(report, status)
+                } else {
+                    latestOnFinished(status)
+                }
             }
         }
         h.bindRestart {
             val tv = terminalView ?: return@bindRestart
-            val spec = candidates[candidateIndex.get().coerceIn(0, candidates.lastIndex)]
-            session.start(tv, spec.path, spec.args)
+            // 重启 = 从头再走一遍完整候选链（用户可能刚在 root 管理器里点了授权）
+            candidateIndex.set(0)
+            val spec = candidates.first()
+            AppLog.i(TAG, "PTY 重启：${spec.label}")
+            session.start(tv, spec.path, spec.args, attemptNo = 1, attemptTotal = candidates.size, asRoot = spec.asRoot)
             tv.requestFocus()
         }
         onDispose {
@@ -282,8 +333,16 @@ fun PtyTerminalView(
                 // 那一步才真正 initializeEmulator() + JNI.createSubprocess()。
                 post {
                     if (disposed.get()) return@post
-                    val spec = candidates[candidateIndex.get().coerceIn(0, candidates.lastIndex)]
-                    session.start(this, spec.path, spec.args)
+                    val idx = candidateIndex.get().coerceIn(0, candidates.lastIndex)
+                    val spec = candidates[idx]
+                    session.start(
+                        this,
+                        spec.path,
+                        spec.args,
+                        attemptNo = idx + 1,
+                        attemptTotal = candidates.size,
+                        asRoot = spec.asRoot,
+                    )
                     requestFocus()
                     latestOnReady?.invoke(session)
                 }
