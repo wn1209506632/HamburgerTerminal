@@ -65,6 +65,47 @@ class PtyFallbackTest {
     }
 
     @Test
+    fun chainEndsWithPlainShWithoutArgs() {
+        // 现场：`sh -i` 也 exit 255。最后一级必须是不带任何参数的 sh（真 tty 上它自己进交互）
+        val chain = PtySession.shellCandidates()
+        val last = chain.last()
+        assertEquals(PtySession.FALLBACK_SHELL_PATH, last.path)
+        assertFalse(last.asRoot)
+        assertEquals("最后一级不能带参数", 0, last.args.size)
+    }
+
+    @Test
+    fun chainHasSuVariantsWithAndWithoutI() {
+        // su 也要有「不带 -i」的备选：有些 su 把 -i 当自己的参数吞掉
+        val chain = PtySession.shellCandidates("/system/bin/su")
+        assertTrue(
+            "候选链里要有 su -c 'exec /system/bin/sh'（不带 -i）",
+            chain.any { it.asRoot && it.command == "/system/bin/su -c exec /system/bin/sh" },
+        )
+        assertTrue(
+            "候选链里要有 sh -i 兜底",
+            chain.any { !it.asRoot && it.args.contentEquals(arrayOf("-i")) },
+        )
+        assertEquals("至少 4 级（su -i / su / sh -i / sh）", 4, chain.size)
+    }
+
+    @Test
+    fun exit255FastAlwaysFallsBackEvenWithOutput() {
+        // ④ sh -i 失败（255、70ms、有输出）必须继续试 ⑤，不能判死
+        assertTrue(
+            PtySession.shouldFallback(shSpec, exitStatus = 255, hasOutput = true, elapsedMs = 70L),
+        )
+    }
+
+    @Test
+    fun describeChainListsEveryLevel() {
+        val text = PtySession.describeChain(PtySession.shellCandidates("/x/su"))
+        assertTrue(text.contains("1/"))
+        assertTrue("每一级都要带完整命令", text.contains("/x/su -c exec /system/bin/sh -i"))
+        assertEquals("行数 = 级数", PtySession.shellCandidates("/x/su").size, text.lines().size)
+    }
+
+    @Test
     fun nullSpecDoesNotFallBack() {
         assertFalse(PtySession.shouldFallback(null, exitStatus = 1, hasOutput = false, elapsedMs = 1L))
     }
