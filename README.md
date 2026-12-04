@@ -1,5 +1,9 @@
 # HamburgerTerminal — 汉堡管理器
 
+[![version](https://img.shields.io/badge/version-4.0-blue.svg)](https://github.com/wn1209506632/HamburgerTerminal/releases)
+[![Android](https://img.shields.io/badge/Android-8.0%2B%20%C2%B7%20arm64--v8a-3ddc84.svg)](#系统要求)
+[![License](https://img.shields.io/badge/license-GPL--3.0-orange.svg)](LICENSE)
+
 一款面向高级用户的 Android 双栏文件管理器，内置真 PTY 终端与 Root 权限深度集成，采用 C++ 原生扫描引擎，支持 SELinux 受限目录操作与多层归档解压。交互按 MT 管理器的手册规格对齐。
 
 ## 功能
@@ -11,11 +15,13 @@
 - **五键工具条**：多选态底栏为「全选 / 反选 / 取消 / 类选 / 连选」。类选按第一个选中项的后缀整类选中；连选先定起点再定终点，闭区间整段选中。
 - **过滤条**：顶部内联输入，边输边筛当前目录，不走对话框。
 - **搜索对话框**：文件名表达式（MT 通配符：`*` 任意长度、`?` 单字符、首尾自动补 `*`、`.后缀` 特例、`!` 否定）、可勾选搜索子目录、按文件大小范围过滤、按文件内容包含（可选区分大小写）；结果页显示进度，可随时取消，点条目直接跳到所在目录。
-- **路径跳转**：长按「返回上级」弹出路径输入框，带历史记录；长按路径可直接复制。
-- **书签**：拖动排序，右滑删除。
+- **路径跳转**：长按「返回上级」弹出路径输入框直达目标目录，带最近 10 条历史记录；顶栏、文件属性、错误条上的路径均可长按复制。
+- **书签**：拖动排序、右滑删除，拖到列表边缘自动滚屏，重启后保留。
 - **归档**：ZIP / RAR / 7Z / TAR 系列解压；压缩支持 7 档级别（最好 / 更好 / 好 / 标准 / 快 / 最快 / 存储）外加 APK 模式（已压缩后缀按 STORED 写入、其余按 deflate 6）；更新方式 3 种；ZIP 内重命名按完整路径处理，根目录条目不会写出 `"/"` 垃圾项。
+- **ZIP 内文本直编**：直接打开归档内的文本文件编辑，保存时选择写回包，只替换该条目，其余条目按原字节搬运。
 - **APK 安装**：优先 Root 静默安装（`pm install`），失败回退系统安装器；SD 卡 / OTG 上的 APK 也能装。
-- **其他**：APK 提取（已安装应用导出为 .apk）、DFM 下发工具、最近访问目录、FileObserver 实时刷新与后台切回自动刷新、Android 11+ 受限目录（`Android/data`、`Android/obb`）访问。
+- **安装包提取**：默认列出用户 app，可切换系统应用，按安装时间 / 包名排序并支持升降序，选择结果持久化；导出为独立 `.apk`。
+- **其他**：DFM 下发工具、最近访问目录、FileObserver 实时刷新与后台切回自动刷新、Android 11+ 受限目录（`Android/data`、`Android/obb`）访问。
 
 ### 终端
 
@@ -36,13 +42,11 @@
 - **深浅主题**：跟随系统深浅色，语义色令牌统一管理；动态取色关闭，保证目录蓝与文件类型色不被系统主题打乱。
 - **状态栏自适应**：显式 `SystemBarStyle.auto`，深色主题下状态栏图标转浅色、浅色主题下转深色，ColorOS 等定制系统上图标不会和背景糊在一起。
 
-### 未实现 / 不做
-
-逆向相关功能**明确不做**：APK / DEX / ARSC / XML 编辑、应用签名、翻译模式。外置存储 SAF 授权也未接（自用场景走 `MANAGE_EXTERNAL_STORAGE`）。
-
 ## 下载
 
-最新版本：[GitHub Releases](https://github.com/wn1209506632/HamburgerTerminal/releases)
+最新版本 **4.0**：[GitHub Releases](https://github.com/wn1209506632/HamburgerTerminal/releases)
+
+逐版本改动见 [CHANGELOG.md](CHANGELOG.md)。
 
 QQ 交流群：[1072179103](https://qun.qq.com/universal-share/share?ac=1&authKey=T9UJtDnspq6p44MX1MlmwU0qpUD4bU3RKHCiJkTnbGhDX0KtMvU57uz3Rp41yExy&busi_data=eyJncm91cENvZGUiOiIxMDcyMTc5MTAzIiwidG9rZW4iOiJmb2QwSEwwbHBEaitVa3BTM2RqbTRneVoxeUMxSzJRd0M2VkREcElWMUJ3MWIxUHFPaHBlYW01ejV6anRaMlNOIiwidWluIjoiMTIwOTUwNjYzMiJ9&data=4jpd0xV_AcBstVSA-GHhFSnjjFL1HqC9-oE1RaBPfLbikEvNBWFdIEO580jxemIihn3XFuG_gnGzSms-8KqdtQ&svctype=4&tempid=h5_group_info)
 
