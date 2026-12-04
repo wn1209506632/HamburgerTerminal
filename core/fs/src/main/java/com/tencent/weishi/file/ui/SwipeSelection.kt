@@ -2,7 +2,6 @@ package com.tencent.weishi.file.ui
 
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -14,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
+import com.tencent.weishi.designsystem.swipeSelectThreshold
 import kotlin.math.abs
 
 /**
@@ -25,8 +25,10 @@ import kotlin.math.abs
  * 三条硬要求，也就是本文件的全部设计动机：
  *  1. **左右都算**：判据只看 `abs(dx)`，不分正负。旧实现写死 `dx < -threshold`，
  *     右滑直接没反应（真机实测）。
- *  2. **纵向不许误触**：`abs(dx) > touchSlop && abs(dx) > abs(dy)` 才认横向，
- *     其余一律不 consume，把事件让给 LazyColumn 的滚动。
+ *  2. **纵向不许误触**：横向要同时满足三条 —— 超过 touchSlop、横向位移 ≥
+ *     [swipeSelectThreshold]（24dp）、`abs(dx) > 1.5 * abs(dy)`（轴比，斜向直接放弃）；
+ *     不满足一律不 consume，把事件让给 LazyColumn 的滚动。判定结果按手指序列锁定，
+ *     一次手势内竖变横、横变竖都不改判（真机「上下滑经常误触」的根因）。
  *  3. **索引按真实可见行算**：落点用 `LazyListState.layoutInfo.visibleItemsInfo`
  *     按 pointer y 反查真实行号。旧实现用 `dy / 60dp` 估算，行高 60~140dp 浮动，
  *     长文件名目录必选错行。
@@ -45,24 +47,50 @@ enum class SwipeAxis {
     Undecided
 }
 
+/** 横向判定要求的轴比：`abs(dx)` 必须大于 `abs(dy)` 的 1.5 倍，否则算斜向/纵向。 */
+const val SWIPE_AXIS_RATIO = 1.5f
+
 /**
  * 轴判定（纯函数，可单测）。
+ *
+ * 真机「上下滑经常误触」的三层收紧都在这里：
+ *  1. **轴比 1.5**：只多 1px 不算横向，斜向直接放弃（< 1.5 一律不进滑选）；
+ *  2. **最小横向位移**：[minHorizontalPx]（生产取 [swipeSelectThreshold] = 24dp），
+ *     touchSlop（≈8dp）只滤手抖，不足 24dp 的短滑不选中；
+ *  3. 纵向 / 斜向一律返回 [SwipeAxis.Vertical]，事件交还列表滚动。
  *
  * @param dx 相对按下点的水平位移（px，正负都有意义，判定取绝对值）
  * @param dy 相对按下点的竖直位移（px）
  * @param touchSlop 系统触摸容差（px），一般取 `ViewConfiguration.touchSlop`
+ * @param minHorizontalPx 进入滑选的最小横向位移（px）
  */
-fun decideSwipeAxis(dx: Float, dy: Float, touchSlop: Float): SwipeAxis {
+fun decideSwipeAxis(
+    dx: Float,
+    dy: Float,
+    touchSlop: Float,
+    minHorizontalPx: Float,
+): SwipeAxis {
     val absDx = abs(dx)
     val absDy = abs(dy)
     return when {
-        // 横向优先：左右滑都命中（不分正负），且必须压过纵向分量
-        absDx > touchSlop && absDx > absDy -> SwipeAxis.Horizontal
-        // 纵向压过横向：交还滚动
-        absDy > touchSlop && absDy >= absDx -> SwipeAxis.Vertical
+        // 横向：位移过线 + 够长（24dp）+ 轴比 > 1.5，三条缺一不可；左右都算
+        absDx >= minHorizontalPx &&
+            absDx > touchSlop &&
+            absDx > SWIPE_AXIS_RATIO * absDy -> SwipeAxis.Horizontal
+        // 纵向或斜向：交还滚动，本次手势到此为止
+        absDy > touchSlop -> SwipeAxis.Vertical
         else -> SwipeAxis.Undecided
     }
 }
+
+/**
+ * 方向锁定：一次手势只认第一次判定的轴。
+ *
+ * [locked] 非空即原样返回 —— 一旦判了纵向（滚动），后续哪怕横着划也不再改判；
+ * 反之判了横向，后续纵向移动只改变选区，不会退回滚动。
+ */
+fun lockAxis(locked: SwipeAxis?, decided: SwipeAxis): SwipeAxis? =
+    locked ?: decided.takeIf { it != SwipeAxis.Undecided }
 
 /** 视口里的一行：`offset` 是相对 `LazyColumn` 视口顶部的 y（px），与 `visibleItemsInfo` 同口径。 */
 data class VisibleRow(val index: Int, val top: Int, val height: Int) {
@@ -200,6 +228,8 @@ fun Modifier.fileRowSwipe(
     onSwipeStart: (Int) -> Unit = {},
     onSelect: (Int, Int) -> Unit = { _, _ -> }
 ): Modifier = this.pointerInput(state, index) {
+    // PointerInputScope 本身就是 Density，24dp 令牌在这里直接换算成 px
+    val minSwipePx = swipeSelectThreshold.toPx()
     awaitEachGesture {
         // ".." 行不参与滑选：只等一个 down 就退出，不消费任何事件，
         // 这样在占位行上开始的纵向滚动不会被手势层吃掉。
@@ -209,23 +239,41 @@ fun Modifier.fileRowSwipe(
         }
         val down = awaitFirstDown(requireUnconsumed = false)
 
-        // 第一步只做轴判定：横向才 consume（=确认进入滑选），纵向放着不管交给列表滚动。
-        val slopChange = awaitTouchSlopOrCancellation(down.id) { change, _ ->
+        // 本次手势的轴锁定：定了就不再改判（竖 → 整段交还列表；横 → 整段跟手选区间）
+        var axisLocked: SwipeAxis? = null
+
+        // 轴判定循环：不能用 awaitTouchSlopOrCancellation —— 它在回调不 consume 时
+        // 直接返回 null（实测 Compose 1.7：回调只被调用一次就整个手势作废），
+        // 而我们需要「过了 slop 但横向还没到 24dp」时继续等。所以自己收 Main 事件，
+        // 判不出就继续等，直到判出横/竖、抬手、或列表先接管（isConsumed）。
+        var slopChange: PointerInputChange? = null
+        while (axisLocked == null) {
+            val event = awaitPointerEvent(PointerEventPass.Main)
+            val change = event.changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
+            if (!change.pressed) return@awaitEachGesture
+            if (change.isConsumed) return@awaitEachGesture
             val dx = change.position.x - down.position.x
             val dy = change.position.y - down.position.y
-            if (decideSwipeAxis(dx, dy, viewConfiguration.touchSlop) == SwipeAxis.Horizontal) {
+            val decided = decideSwipeAxis(dx, dy, viewConfiguration.touchSlop, minSwipePx)
+            axisLocked = lockAxis(null, decided)
+            if (axisLocked == SwipeAxis.Horizontal) {
                 change.consume()
+                slopChange = change
             }
-        } ?: return@awaitEachGesture
+        }
+
+        // 纵向 / 斜向：事件交还列表，本次手势不再改判
+        if (axisLocked != SwipeAxis.Horizontal) return@awaitEachGesture
+        val confirmed = slopChange ?: return@awaitEachGesture
 
         // 锚点行是 ".." 时整段作废：事件不再拦，点击/滚动照旧（P0 防御）
         if (!state.beginAt(index)) return@awaitEachGesture
         val anchor = state.anchorIndex
         onSwipeStart(anchor)
-        state.onDrag(slopChange.position.x - down.position.x)
+        state.onDrag(confirmed.position.x - down.position.x)
 
         var lastTarget = anchor
-        var change: PointerInputChange = slopChange
+        var change: PointerInputChange = confirmed
         while (change.pressed) {
             val event = awaitPointerEvent(PointerEventPass.Main)
             change = event.changes.firstOrNull { it.id == down.id } ?: break

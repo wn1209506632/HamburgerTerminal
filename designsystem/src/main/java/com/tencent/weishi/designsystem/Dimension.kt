@@ -73,3 +73,11 @@ val RowHeight = 56.dp
 
 /** 最小可点击尺寸：WCAG 2.2 AA / Material 触摸目标下限 */
 val TouchMin = 48.dp
+
+/**
+ * 滑选最小横向位移。
+ *
+ * 真机反馈「选中太灵敏，上下滑经常误触」：系统 touchSlop（≈8dp）只够滤手抖，
+ * 指头一歪就过线。滑选必须真正横着滑出 24dp 才进多选，落点在 4pt 网格上（4 × 6）。
+ */
+val swipeSelectThreshold = 24.dp
