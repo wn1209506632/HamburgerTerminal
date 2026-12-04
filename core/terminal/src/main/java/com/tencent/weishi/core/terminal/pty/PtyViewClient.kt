@@ -5,6 +5,7 @@ import android.util.Log
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.inputmethod.InputMethodManager
+import com.tencent.weishi.core.common.AppLog
 import com.termux.terminal.TerminalSession
 import com.termux.view.TerminalView
 import com.termux.view.TerminalViewClient
@@ -173,8 +174,16 @@ class PtyViewClient(
     override fun isTerminalViewSelected(): Boolean = true
 
     override fun onEmulatorSet() {
-        val emulator = view.currentSession?.emulator
-        Log.i(TAG, "onEmulatorSet cols=${emulator?.mColumns} rows=${emulator?.mRows} textSizePx=$textSizePx")
+        val s = view.currentSession
+        val emulator = s?.emulator
+        // pid 出现在这里才有意义：此刻 createSubprocess 刚返回，还没被 Termux 抹成 -1。
+        // 之后再读只会拿到 -1（cleanupResources 在回调前就改了 mShellPid）。
+        val pid = s?.pid ?: 0
+        // 落盘日志（用户机器上没有 adb，只能靠 ⋮ → 日志 把现场捞出来）
+        AppLog.i(TAG, "onEmulatorSet cols=${emulator?.mColumns} rows=${emulator?.mRows} pid=$pid textSizePx=$textSizePx")
+        if (pid <= 0) {
+            AppLog.e(TAG, "onEmulatorSet 但 pid=$pid：createSubprocess 没有创建出子进程（PTY 创建失败）")
+        }
         onEmulatorSet?.invoke()
     }
 

@@ -196,6 +196,11 @@ fun PtyTerminalView(
     }
     val candidateIndex = remember { AtomicInteger(0) }
 
+    // 候选链一次性打全量（几级、每级命令）—— 现场排查第一眼要看的就是这个。
+    LaunchedEffect(candidates) {
+        AppLog.i(TAG, "PTY 候选链共 ${candidates.size} 级:\n" + PtySession.describeChain(candidates))
+    }
+
     val textSizePx = remember(textSizeSp, context) {
         TypedValue.applyDimension(
             TypedValue.COMPLEX_UNIT_SP,
@@ -311,8 +316,16 @@ fun PtyTerminalView(
             val tv = TerminalView(ctx, null)
             val viewClient = PtyViewClient(tv, textSizePx).apply {
                 onEmulatorSet = {
-                    h.markEmulatorReady()
+                    // 这里是全流程中唯一能读到真实 pid 的时机（见 PtySession.onEmulatorReady）。
+                    // 返回 false = createSubprocess 失败，Termux 不会回调 onSessionFinished，
+                    // 必须由我们主动收尾，否则界面永远空屏、候选链也停在这里。
+                    val ok = session.onEmulatorReady()
                     emulatorVersion++
+                    if (ok) {
+                        h.markEmulatorReady()
+                    } else {
+                        tv.post { if (!disposed.get()) session.abandonDeadSession() }
+                    }
                 }
                 onModifierChanged = { h.notifyModifiers() }
             }

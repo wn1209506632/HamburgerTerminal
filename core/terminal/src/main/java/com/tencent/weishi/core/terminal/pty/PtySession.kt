@@ -71,13 +71,27 @@ class PtySession(private val context: Context) {
         var hasOutput: Boolean = false,
         var elapsedMs: Long = 0L,
         var note: String? = null,
+        /**
+         * **子进程的真实 pid**（在 emulator 初始化后、会话退出前抢下来的）。
+         *
+         * 为什么必须单独存：Termux 的 `cleanupResources()` 在回调 `onSessionFinished` **之前**
+         * 就把 `mShellPid` 改成了 -1（javap 已验证），所以退出回调里读 `session.pid` 永远是 -1。
+         * 现场日志里那个 `pid=-1` 就是这么来的 —— 它**不**代表 fork 失败，只代表「读得太晚」。
+         * 真正的 fork 失败是 pid<=0（createSubprocess 返回 -1，`mShellPid` 停在 0）。
+         */
+        var spawnPid: Int = 0,
+        /** 剥掉 Termux 挽联后是否真有输出（`hasOutput` 会被挽联污染，见 [PtyOutputTap]）。 */
+        var realOutput: Boolean = false,
+        /** 失败分类（见 [PtyFailureClassifier]）。 */
+        var failureKind: PtyFailureKind = PtyFailureKind.OK,
     ) {
         /** 给用户看的一行：`#1/3 root · /system/bin/su → 退出码 1（有输出，12ms）` */
         fun describe(): String {
             val status = exitStatus?.let { "退出码 $it" } ?: "未结束"
             val out = if (hasOutput) "有输出" else "无输出"
+            val pidPart = if (spawnPid > 0) " pid=$spawnPid" else ""
             val tail = note?.let { " · $it" }.orEmpty()
-            return "#$index/$total $label → $status（$out，${elapsedMs}ms）$tail"
+            return "#$index/$total $label → $status（$out，${elapsedMs}ms）$pidPart$tail"
         }
     }
 
@@ -159,26 +173,44 @@ class PtySession(private val context: Context) {
                 if (seen.add(spec.command)) add(spec)
             }
 
-            // ① 用户自定义 su
+            // ① 用户自定义 su（带 -i）
             if (!customSuPath.isNullOrBlank()) {
-                addSpec(
-                    ShellSpec(customSuPath.trim(), arrayOf("-c", "exec /system/bin/sh -i"), asRoot = true)
-                )
+                val p = customSuPath.trim()
+                addSpec(ShellSpec(p, arrayOf("-c", "exec /system/bin/sh -i"), asRoot = true))
+                // ② 自定义 su（不带 -i）：有些 su 会把 `-i` 当自己的参数吞掉/不认
+                addSpec(ShellSpec(p, arrayOf("-c", "exec /system/bin/sh"), asRoot = true))
             }
 
-            // ② /system/bin/su（KernelSU / Magisk）
+            // ③ /system/bin/su（KernelSU / Magisk），带 -i
             File(DEFAULT_SHELL_PATH).takeIf { it.canExecute() }?.let {
                 addSpec(ShellSpec(it.absolutePath, arrayOf("-c", "exec /system/bin/sh -i"), asRoot = true))
+                // ④ 同上但不带 -i
+                addSpec(ShellSpec(it.absolutePath, arrayOf("-c", "exec /system/bin/sh"), asRoot = true))
             }
 
-            // ③ /system/xbin/su（toybox 方言）
+            // ⑤ /system/xbin/su（toybox 方言）：`su root /system/bin/sh -i`
             File("/system/xbin/su").takeIf { it.canExecute() }?.let {
                 addSpec(ShellSpec(it.absolutePath, arrayOf("root", FALLBACK_SHELL_PATH, "-i"), asRoot = true))
+                // ⑥ 同上但不带 -i
+                addSpec(ShellSpec(it.absolutePath, arrayOf("root", FALLBACK_SHELL_PATH), asRoot = true))
             }
 
-            // ④ 兜底：普通 sh。**不看 canExecute**，永远留在链尾。
+            // ⑦ 兜底：普通 sh + -i。**不看 canExecute**，永远留在链尾区。
             addSpec(ShellSpec(FALLBACK_SHELL_PATH, arrayOf("-i"), asRoot = false))
+
+            // ⑧ 最后一级：普通 sh 不带任何参数。
+            //
+            // 为什么必须有：现场那台机器上 ⑦（`sh -i`）也是 exit=255、70ms。
+            // 某些 ROM 的 sh 在拿不到 ctty / 不认 `-i` 时会直接退 255；真 tty 上
+            // `sh` 不带参数本来就会自己进交互模式，所以这一级是「不依赖任何参数约定」的兜底。
+            addSpec(ShellSpec(FALLBACK_SHELL_PATH, emptyArray(), asRoot = false))
         }
+
+        /** 一行一级，给日志用：`1/8 root · /system/bin/su → /system/bin/su -c "exec /system/bin/sh -i"`。 */
+        fun describeChain(candidates: List<ShellSpec>): String =
+            candidates.mapIndexed { i, s ->
+                "${i + 1}/${candidates.size} ${s.label} → ${argvWithProgramName(s.path, s.args).joinToString(" ")}"
+            }.joinToString("\n")
 
         /**
          * 这一级失败后要不要继续试下一级。
@@ -196,6 +228,9 @@ class PtySession(private val context: Context) {
             if (spec == null) return false
             if (exitStatus == 0) return false
             if (spec.asRoot) return true
+            // 255 + 秒退 = 子进程 exec 之前就死了（不是「跑完了」）。
+            // 这一条保证 `sh -i` 失败后还能落到最后一级「不带参数的 sh」，而不是直接判死。
+            if (exitStatus == 255 && elapsedMs in 0..FAST_EXIT_MS) return true
             if (!hasOutput) return true
             return elapsedMs in 0..FAST_EXIT_MS
         }
@@ -213,6 +248,12 @@ class PtySession(private val context: Context) {
     /** 本次（进程内）所有启动尝试，按发生顺序。日志页与失败提示都读它。 */
     private val attemptHistory = ArrayList<Attempt>()
 
+    /** 当前这次尝试的输出采样器（每次新建会话换一个）。 */
+    private var tap = PtyOutputTap()
+
+    /** 自检只跑一次（同一环境下重复跑没意义）。 */
+    private var probed = false
+
     /** 最近一次尝试（可能还在跑）。 */
     val lastAttempt: Attempt? get() = attemptHistory.lastOrNull()
 
@@ -229,6 +270,21 @@ class PtySession(private val context: Context) {
     var onBell: (() -> Unit)? = null
 
     val isRunning: Boolean get() = session?.isRunning == true
+
+    /**
+     * 会话是否**真的**还活着。
+     *
+     * `TerminalSession.isRunning()` 只看 `mShellPid != -1`，而 createSubprocess 失败时
+     * `mShellPid` 停在 **0**（termux.c 里 fork 失败会把 processIdArray[0] 写成 0）→ 它认为
+     * 「还在跑」，`start()` 就会一直复用这个死会话，用户再怎么重试也进不去 shell。
+     * 所以这里补一条：emulator 已经建好（说明 pid 已写入）却还是 <=0 的，判死。
+     */
+    val isAlive: Boolean
+        get() {
+            val s = session ?: return false
+            if (!s.isRunning) return false
+            return !(s.emulator != null && s.pid <= 0)
+        }
 
     val pid: Int get() = session?.pid ?: -1
 
@@ -292,61 +348,255 @@ class PtySession(private val context: Context) {
         asRoot: Boolean = shellPath.contains("su"),
     ) {
         attachedView = view
+        view.attachSession(ensureSession(shellPath, args, cwd, attemptNo, attemptTotal, asRoot))
+    }
 
+    /**
+     * 无 View 启动：自己给 PTY 一个行列，直接把子进程拉起来（排查 / 仪器化自测用）。
+     *
+     * 为什么要有：正常路径必须等 `TerminalView` layout（`width>0` 才会 `initializeEmulator()`），
+     * 真机上不点 UI 就没法验证「pid 是不是正数、首段输出长什么样」。这里手动
+     * `updateSize()` 走的是 Termux 同一个入口（`initializeEmulator()` → `createSubprocess()`），
+     * 所以拿到的 pid / 输出与界面里完全一致。
+     *
+     * 注意：没有 [TerminalView] 时 `onTextChanged` 不会有人刷屏，输出要靠
+     * [transcript] 读；也不会有 attach 之后的 `updateSize`。
+     */
+    fun startDetached(
+        shellPath: String,
+        args: Array<String>,
+        cwd: String = "/",
+        cols: Int = 80,
+        rows: Int = 24,
+        attemptNo: Int = attemptHistory.size + 1,
+        attemptTotal: Int = attemptNo,
+        asRoot: Boolean = shellPath.contains("su"),
+    ) {
+        val s = ensureSession(shellPath, args, cwd, attemptNo, attemptTotal, asRoot)
+        s.updateSize(cols, rows)
+        onEmulatorReady()
+    }
+
+    /** 建（或复用）会话的唯一入口：`start()` 与 `startDetached()` 共用，避免两条路径漂移。 */
+    private fun ensureSession(
+        shellPath: String,
+        args: Array<String>,
+        cwd: String,
+        attemptNo: Int,
+        attemptTotal: Int,
+        asRoot: Boolean,
+    ): TerminalSession {
         // argv[0] 必须是 shellPath 自己：JNI 是 execvp(cmd, argv)，args 原样进子进程。
         // 少了它，KernelSU 的 ksud multicall 会把 "-c" 当程序名，掉进 clap 顶层 CLI 后 exit 2。
         val argv = argvWithProgramName(shellPath, args)
 
         val current = session
-        val target = if (current != null && current.isRunning) {
-            current
-        } else {
-            // 上一个会话已退出（例如 su 拒绝授权 exit=1）：先收尸，再建新的
-            current?.let { runCatching { it.finishIfRunning() } }
-            hasOutput = false
-            attemptHistory.add(
-                Attempt(
-                    index = attemptNo,
-                    total = attemptTotal.coerceAtLeast(attemptNo),
-                    label = if (asRoot) "root · $shellPath" else "普通用户 · $shellPath",
-                    command = argv.joinToString(" "),
-                    asRoot = asRoot,
-                    startedAtMs = SystemClock.elapsedRealtime(),
-                )
+        if (current != null && isAlive) return current
+
+        val env = envWithTmp()
+        // 上一个会话已退出（例如 su 拒绝授权 exit=1）：先收尸，再建新的
+        current?.let { killQuietly(it) }
+        hasOutput = false
+        tap = PtyOutputTap()
+        attemptHistory.add(
+            Attempt(
+                index = attemptNo,
+                total = attemptTotal.coerceAtLeast(attemptNo),
+                label = if (asRoot) "root · $shellPath" else "普通用户 · $shellPath",
+                command = argv.joinToString(" "),
+                asRoot = asRoot,
+                startedAtMs = SystemClock.elapsedRealtime(),
             )
-            TerminalSession(
-                shellPath,
-                cwd,
-                argv,
-                envWithTmp(),
-                DEFAULT_TRANSCRIPT_ROWS,
-                client,
-            ).also {
-                session = it
-                val msg = "PTY 启动 #$attemptNo/$attemptTotal: ${argv.joinToString(" ")} cwd=$cwd"
-                Log.i(TAG, msg)
-                AppLog.i(TAG, msg)
-            }
+        )
+        return TerminalSession(
+            shellPath,
+            cwd,
+            argv,
+            env,
+            DEFAULT_TRANSCRIPT_ROWS,
+            client,
+        ).also {
+            session = it
+            val msg = "PTY 启动 #$attemptNo/$attemptTotal: ${argv.joinToString(" ")} cwd=$cwd"
+            Log.i(TAG, msg)
+            AppLog.i(TAG, msg)
+            // pid 还没写（emulator 未建），这里先把「交给 JNI 的全部参数」留档：
+            // 万一 createSubprocess 直接失败（pid<=0），现场需要的就是这一份。
+            AppLog.i(TAG, "PTY 启动参数 #$attemptNo/$attemptTotal:\n" + describeSpawnParams(argv, env, cwd))
         }
-        view.attachSession(target)
     }
+
+    /**
+     * 一次性把交给 `JNI.createSubprocess` 的入参全打出来（A1 要求）。
+     *
+     * 注意 Termux 的 native 侧不接受「ctty 开关」：`libtermux.so` 的
+     * `createSubprocess` 在子进程里固定做 `close(ptm) → setsid() → open(ptsname)`，
+     * 没有 `ioctl(TIOCSCTTY)`，也没有参数能关掉它（llvm-objdump 逐条看过）。所以这里
+     * 能记录的只有 shell/argv/env/cwd/尺寸，ctty 一栏如实写「native 固定行为」。
+     */
+    private fun describeSpawnParams(argv: Array<String>, env: Array<String>, cwd: String): String =
+        buildString {
+            append("  shell=").append(argv.firstOrNull().orEmpty())
+            append("\n  argv=").append(argv.joinToString(" ") { "[$it]" })
+            append("\n  cwd=").append(cwd)
+            append("\n  env=").append(env.size).append(" 项: ").append(env.joinToString(" "))
+            append("\n  winsize=").append(columns).append("x").append(rows)
+                .append("（emulator 未建时为 0x0，native 会先 ioctl(TIOCSWINSZ) 再 fork）")
+            append("\n  ctty=").append("native 固定 setsid()+open(slave)，无开关；本进程 pid=")
+                .append(android.os.Process.myPid()).append(" uid=").append(android.os.Process.myUid())
+            append("\n  selinux=").append(runCatching {
+                File("/proc/self/attr/current").readText().trim()
+            }.getOrDefault("?"))
+        }
 
     /**
      * 会话结束时记账（由 [PtyTerminalView] 在 onSessionFinished 里调用）。
      * @return 本次失败的描述；没有对应尝试记录时返回 null。
      */
-    fun recordFinish(exitStatus: Int): Attempt? {
+    fun recordFinish(exitStatus: Int, terminalSession: TerminalSession? = session): Attempt? {
         val attempt = attemptHistory.lastOrNull() ?: return null
         if (attempt.exitStatus != null) return attempt // 同一次会话只记一次
+        // 退出回调带进来的 session 才是权威引用：`stop()` 会先把字段置 null 再 SIGKILL，
+        // 那时从 `session` 读 transcript 只会拿到空字符串（日志里就成了「无输出」）。
+        val s = terminalSession ?: session
+        // 退出瞬间再读一次 pid：正常情况下前面 onEmulatorSet 已经抓到了，
+        // 这里只是补上「emulator 根本没建起来」的场景（此时读到的是 0）。
+        if (attempt.spawnPid <= 0) attempt.spawnPid = s?.pid ?: 0
+        // 尾部输出在 snapshot 之后采：emulator 与屏幕缓冲都还在，
+        // 唯一被改掉的是 mShellPid（= -1），这也正是 pid 要提前抓的原因。
+        tap.onFinish(s?.emulator?.screen?.transcriptText)
         attempt.exitStatus = exitStatus
         attempt.elapsedMs = (SystemClock.elapsedRealtime() - attempt.startedAtMs).coerceAtLeast(0L)
-        attempt.hasOutput = hasOutput
+        attempt.hasOutput = tap.hasRealOutput
+        attempt.realOutput = tap.hasRealOutput
+        attempt.failureKind = PtyFailureClassifier.classify(
+            spawnPid = attempt.spawnPid,
+            exitStatus = exitStatus,
+            elapsedMs = attempt.elapsedMs,
+            realOutput = tap.hasRealOutput,
+            headText = tap.headText,
+            fastExitMs = FAST_EXIT_MS,
+        )
+        if (attempt.failureKind != PtyFailureKind.OK) {
+            attempt.note = PtyFailureClassifier.shortLabel(attempt.failureKind)
+        }
+        val winCols = s?.emulator?.mColumns ?: 0
+        val winRows = s?.emulator?.mRows ?: 0
         AppLog.i(
             TAG,
             "PTY 结束 #${attempt.index}/${attempt.total} exit=$exitStatus " +
-                "有输出=$hasOutput 耗时=${attempt.elapsedMs}ms cmd=${attempt.command}",
+                "pid=${attempt.spawnPid}（spawn 时抓的；退出回调里读只会拿到 -1） " +
+                "真实输出=${tap.hasRealOutput} 耗时=${attempt.elapsedMs}ms " +
+                "winsize=${winCols}x$winRows cmd=${attempt.command}",
         )
+        // 现场要的就是这一行：具体输出内容，而不是「有输出=true」。
+        val head = tap.head ?: ByteArray(0)
+        val tail = tap.tail ?: ByteArray(0)
+        AppLog.i(
+            TAG,
+            "PTY 输出 #${attempt.index}/${attempt.total} (${head.size}B): " +
+                (if (head.isEmpty()) "(无输出)" else PtyLogFormat.oneLine(head)),
+        )
+        AppLog.i(
+            TAG,
+            "PTY 尾部输出 #${attempt.index}/${attempt.total} (${tail.size}B): " +
+                (if (tail.isEmpty()) "(无输出)" else PtyLogFormat.oneLine(tail)),
+        )
+        if (attempt.failureKind != PtyFailureKind.OK) {
+            AppLog.w(
+                TAG,
+                "PTY 失败原因 #${attempt.index}/${attempt.total}: ${PtyFailureClassifier.explain(attempt.failureKind)}",
+            )
+        }
+        maybeProbe(attempt)
         return attempt
+    }
+
+    /**
+     * `pid<=0` / 255 零输出这两种「C 层静默死亡」才跑环境自检（只跑一次）。
+     *
+     * 这两种情况从 Java 侧看不到任何原因 —— native 只 `exit(-1)`，一个字节都不打。
+     * 自检把 SELinux 上下文、/dev/ptmx 与 /dev/pts 的权限抄回日志，下一次现场就能定论。
+     */
+    private fun maybeProbe(attempt: Attempt) {
+        val kind = attempt.failureKind
+        if (kind != PtyFailureKind.CHILD_PRE_EXEC && kind != PtyFailureKind.CREATE_FAILED) return
+        if (probed) return
+        probed = true
+        val label = "#${attempt.index}/${attempt.total} ${attempt.label} exit=${attempt.exitStatus}"
+        AppLog.w(TAG, "PTY 判定为 ${kind}：开始环境自检（$label）")
+        PtyEnvProbe.probeAsync(label) { lines ->
+            val bad = PtyEnvProbe.ptsLooksBroken(lines)
+            AppLog.w(
+                TAG,
+                if (bad) "自检结论：当前环境下 /dev/pts 不可用（SELinux 或命名空间限制），forkpty 链路无法工作"
+                else "自检结论：/dev/pts 表面正常，需看 native 的 exit 时机（可能是 fork 后立即失败）",
+            )
+        }
+        AppLog.w(TAG, "TMPDIR 可写=" + PtyEnvProbe.cacheWritable(File(context.cacheDir, "pty-tmp")))
+    }
+
+    /**
+     * emulator 建好时调（`TerminalView.updateSize()` → `initializeEmulator()` → `createSubprocess()` 之后）。
+     *
+     * 这里是**唯一**能稳定拿到真实 pid 的时机：再晚一点会话就退出、pid 被 Termux 抹成 -1。
+     * 同时顺手判定 `createSubprocess` 有没有失败（pid<=0）——
+     * 失败了 Termux 不会回调 `onSessionFinished`（它的 waiter 线程拿着 pid=0 去 waitpid，
+     * 等于等任意子进程），界面会静默空屏，必须由我们主动报错。
+     *
+     * @return true = PTY 正常起来了；false = 创建失败（调用方应把它当失败处理）。
+     */
+    fun onEmulatorReady(): Boolean {
+        val s = session ?: return false
+        val pid = s.pid
+        val attempt = attemptHistory.lastOrNull()
+        if (attempt != null && pid > 0 && attempt.spawnPid <= 0) {
+            attempt.spawnPid = pid
+            AppLog.i(TAG, "PTY spawn 成功 pid=$pid #${attempt.index}/${attempt.total} cmd=${attempt.command}")
+            return true
+        }
+        if (pid <= 0) {
+            AppLog.e(
+                TAG,
+                "PTY 创建失败：createSubprocess 没给出 pid（pid=$pid）—— " +
+                    "/dev/ptmx 打不开 / grantpt-unlockpt-ptsname 失败 / fork 失败。参数见上一条「PTY 启动参数」。",
+            )
+            attempt?.failureKind = PtyFailureKind.CREATE_FAILED
+            attempt?.spawnPid = 0
+            maybeProbe(attempt ?: return false)
+            return false
+        }
+        return true
+    }
+
+    /**
+     * `createSubprocess` 失败后的收尾（由 [onEmulatorReady] 返回 false 的调用方触发）。
+     *
+     * 为什么不能交给 Termux 自己收：它此时 `mShellPid == 0`，`isRunning()` 仍返回 true，
+     * waiter 线程 `waitpid(0)` 等于「等任意子进程」—— 会话永远不会结束，界面就是一块空屏。
+     * 更糟的是 [stop]/`finishIfRunning` 会执行 `Os.kill(0, SIGKILL)`：**0 是进程组**，
+     * 一按就把本应用自己连带子进程全杀了。所以这里既不 kill 也不等，直接把死会话丢掉，
+     * 主动回调一次失败，让候选链照常往下走。
+     */
+    fun abandonDeadSession() {
+        val current = session ?: return
+        if (current.pid > 0) return // 正常会话不该走这里
+        appendNotice(
+            "PTY 创建失败：内核没给出子进程（/dev/ptmx 或 fork 失败），详见 ⋮ → 日志",
+            error = true,
+        )
+        session = null
+        val view = attachedView
+        attachedView = null
+        view?.let { if (it.currentSession === current) it.attachSession(null) }
+        onSessionFinished?.invoke(-1)
+    }
+
+    /** 只在真的有 pid 时才 kill —— `Os.kill(0)` 会打整个进程组（见 [abandonDeadSession]）。 */
+    private fun killQuietly(target: TerminalSession) {
+        if (target.pid <= 0) return
+        runCatching { target.finishIfRunning() }
+            .onFailure { Log.w(TAG, "finishIfRunning failed: ${it.message}") }
     }
 
     /**
@@ -408,8 +658,7 @@ class PtySession(private val context: Context) {
         attachedView = null
         // 先 detach 再 kill：避免 onSessionFinished 回调到已废弃的 View
         view?.let { if (it.currentSession === current) it.attachSession(null) }
-        runCatching { current.finishIfRunning() }
-            .onFailure { Log.w(TAG, "finishIfRunning failed: ${it.message}") }
+        killQuietly(current)
     }
 
     private inner class SessionClient : TerminalSessionClient {
@@ -417,9 +666,25 @@ class PtySession(private val context: Context) {
         /**
          * 坑 2：TerminalSession 只在「有新输出」时回调本方法，它**不会**替你刷新 View。
          * 不调 onScreenUpdated() 的话，attach 时画一次黑屏后永远不重绘。
+         *
+         * P0：这里同时采样「首批 PTY 输出」。注意 Termux 在退出时也会调一次本方法
+         * （它自己往屏幕塞了 `[Process completed ...]`），所以不能直接把
+         * 「本方法被调用」当成「子进程有输出」—— 见 [PtyLogFormat.hasRealOutput]。
          */
         override fun onTextChanged(session: TerminalSession?) {
-            hasOutput = true
+            val s = session ?: return
+            if (tap.needsHead) {
+                val transcript = s.emulator?.screen?.transcriptText
+                tap.onText(transcript)
+                if (tap.hasRealOutput) {
+                    hasOutput = true
+                    val head = tap.head ?: ByteArray(0)
+                    AppLog.i(
+                        TAG,
+                        "PTY 首段输出 (${head.size}B): " + PtyLogFormat.oneLine(head),
+                    )
+                }
+            }
             attachedView?.onScreenUpdated()
         }
 
@@ -430,9 +695,13 @@ class PtySession(private val context: Context) {
 
         override fun onSessionFinished(session: TerminalSession?) {
             val exitStatus = session?.exitStatus ?: -1
-            val detail = recordFinish(exitStatus)?.describe() ?: "无尝试记录"
-            Log.i(TAG, "session finished pid=${session?.pid} exit=$exitStatus")
-            AppLog.i(TAG, "PTY 进程退出 pid=${session?.pid} exit=$exitStatus 明细=$detail")
+            val attempt = recordFinish(exitStatus, session)
+            val detail = attempt?.describe() ?: "无尝试记录"
+            val realPid = attempt?.spawnPid ?: 0
+            Log.i(TAG, "session finished pid=$realPid exit=$exitStatus")
+            // 注意：这里**不能**打 session?.pid —— Termux 已经把 mShellPid 抹成 -1，
+            // 打出来只会误导下一次排查（现场日志里的「pid=-1」就是这么来的）。
+            AppLog.i(TAG, "PTY 进程退出 pid=$realPid exit=$exitStatus 明细=$detail")
             this@PtySession.onSessionFinished?.invoke(exitStatus)
         }
 
