@@ -73,6 +73,8 @@ fun ArchiveBrowserPane(
     var addDialogOpen by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<ArchiveEntryMeta?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
+    // ZIP 内直编（MT §4 第 4 条）：非空时弹出编辑器；内容已在读阶段备好
+    var editorTarget by remember { mutableStateOf<ZipEditTarget?>(null) }
 
     val c = MaterialTheme.appColors
     val titleColor = c.textPrimary
@@ -178,6 +180,41 @@ fun ArchiveBrowserPane(
                 selection = emptySet()
                 AppLog.e("ArchiveBrowser", "Unexpected error", e)
                 feedback.error(R.string.error_generic)
+            }
+        }
+    }
+
+    /**
+     * 点击包内文本文件 → 直接进编辑器（MT 规格 §4 第 4 条）。
+     *
+     * 三道闸，任何一道不过都只提示、不打开编辑器：
+     * 1. 格式：只有 ZIP 走纯 Java 单条目替换；RAR / 7z / TAR 家族只读，直接拒；
+     * 2. 后缀白名单 + 声明体积（> 512KB 的文本也不编）；
+     * 3. 读出来的内容含 NUL（真二进制）也拒。
+     */
+    fun openEntryEditor(entry: ZipChildEntry) {
+        if (busy) return
+        val path = ArchiveUtils.normalizeSelector(entry.zipPath)
+        if (path.isEmpty()) return
+        if (ArchiveUtils.detectFormat(zipFile) != ArchiveFormat.ZIP) {
+            feedback.error(R.string.archive_edit_readonly_format)
+            return
+        }
+        if (!ZipTextEditPolicy.isEditable(path, entry.sizeBytes)) {
+            feedback.error(R.string.archive_edit_not_editable)
+            return
+        }
+        busy = true
+        scope.launch {
+            val read = ArchiveUtils.readZipEntryText(zipFile, path)
+            busy = false
+            when (read) {
+                is ZipTextRead.Ok -> editorTarget = ZipEditTarget(zipFile, path, read.text)
+                ZipTextRead.NotText, ZipTextRead.BinaryOrTooLarge ->
+                    feedback.error(R.string.archive_edit_not_editable)
+                ZipTextRead.Encrypted -> feedback.error(R.string.archive_edit_encrypted)
+                ZipTextRead.NotFound, ZipTextRead.Failed ->
+                    feedback.error(R.string.archive_edit_read_failed)
             }
         }
     }
@@ -324,6 +361,8 @@ fun ArchiveBrowserPane(
                                                     }
                                                     selection.isNotEmpty() && !isParent -> toggleSelect(entry)
                                                     entry.isDirectory -> currentPrefix = entry.zipPath
+                                                    // 文本文件：直接进编辑器，保存时再确认是否写回
+                                                    else -> openEntryEditor(entry)
                                                 }
                                             },
                                             onLongClick = {
@@ -467,4 +506,26 @@ fun ArchiveBrowserPane(
             }
         )
     }
+
+    // ZIP 内直编：内容已读好，保存时会弹「写回压缩包？」
+    editorTarget?.let { target ->
+        ZipEntryTextEditorOverlay(
+            zipFile = target.archive,
+            entryPath = target.entryPath,
+            initialText = target.text,
+            onClose = { editorTarget = null },
+            onSaved = {
+                // 条目大小/CRC 会变，列表重读一次（文件内容与大小显示随之更新）
+                listReloadKey++
+                onTransferred()
+            }
+        )
+    }
 }
+
+/** 一次「ZIP 内直编」的目标：包 + 内部路径 + 已读出的明文。 */
+private data class ZipEditTarget(
+    val archive: File,
+    val entryPath: String,
+    val text: String
+)

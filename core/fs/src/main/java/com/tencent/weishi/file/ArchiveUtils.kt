@@ -1030,6 +1030,39 @@ object ArchiveUtils {
         }
 
     /**
+     * 读取 ZIP 内文本条目内容（MT §4 第 4 条「ZIP 内直接编辑」的读通路）。
+     *
+     * 只有 ZIP 走这条纯 Java 通路；RAR / 7z / TAR 家族一律 [ZipTextRead.Failed]，
+     * UI 侧在调用前就按格式拦掉了（见 ArchiveBrowserPane）。
+     */
+    suspend fun readZipEntryText(archive: File, entryPath: String): ZipTextRead =
+        withContext(Dispatchers.IO) {
+            if (detectFormat(archive) != ArchiveFormat.ZIP) return@withContext ZipTextRead.Failed
+            if (isViewIsolatedPath(archive.absolutePath)) return@withContext ZipTextRead.Failed
+            javaOp.readZipEntryText(archive, entryPath)
+        }
+
+    /**
+     * 把编辑后的文本写回 ZIP 内单个条目（替换该条目，其余条目原样搬）。
+     *
+     * 与「添加到压缩包」共用同一条 root 降级链：[withWritableParent] 在受限目录时
+     * chmod 放开父目录 → 写 → 恢复原权限。
+     *
+     * @return true 写回成功。
+     */
+    suspend fun writeZipEntryText(archive: File, entryPath: String, text: String): Boolean =
+        withContext(Dispatchers.IO) {
+            if (detectFormat(archive) != ArchiveFormat.ZIP) return@withContext false
+            val result = withWritableParent(archive) {
+                javaOp.replaceZipEntryText(archive, entryPath, text)
+            }
+            if (!result.isSuccess) {
+                AppLog.w(TAG, "writeZipEntryText failed: ${result.exceptionOrNull()?.message}")
+            }
+            result.isSuccess
+        }
+
+    /**
      * 在目标文件的父目录可写窗口内执行 [block]（root 设备走 chmod 777 → 执行 → 恢复原 mode）。
      *
      * 只给「写归档」这类新增操作复用；原压缩/解压的既有链路由 [stagedCompressRootChmod] 负责，未改动。

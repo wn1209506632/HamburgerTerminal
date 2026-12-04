@@ -191,7 +191,7 @@
     <string name="menu_extract">解压</string>
     <string name="menu_browse_archive">浏览压缩包</string>
     <string name="menu_compress_selection">压缩选中项</string>
-    <string name="archive_long_press_hint">点击进入文件夹；点击已选项目切换选择；长按复制/移动到另一栏</string>
+    <string name="archive_long_press_hint">点击进入文件夹；点击文本文件直接编辑并写回；长按复制/移动到另一栏</string>
     <string name="archive_selection_count">已选中 %1$d 项</string>
     <string name="archive_clear_selection">取消选择</string>
     <string name="archive_move_from_zip_ok">已移动到另一栏并从压缩包删除</string>

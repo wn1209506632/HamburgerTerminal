@@ -1,7 +1,5 @@
 package com.tencent.weishi.file
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,11 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Search
@@ -38,16 +32,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -59,7 +49,26 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * 保存前的二次确认（ZIP 写回专用）。
+ *
+ * MT 规格 §4 第 4 条要求「返回时提示是否重新打包替换」，所以保存不能直接落盘：
+ * 先弹「写回压缩包？」→ [confirmRes] 写回 / [discardRes] 丢弃（关闭，不改包）。
+ */
+internal data class EditorSavePrompt(
+    /** 标题文案（如「写回压缩包？」）。 */
+    val titleRes: Int,
+    /** 说明文案（写什么、影响范围）。 */
+    val messageRes: Int,
+    /** 确认键文案（如「写回」）。 */
+    val confirmRes: Int,
+    /** 丢弃键文案（关闭，不改包）。 */
+    val discardRes: Int
+)
+
+/**
+ * 普通文件的就地编辑（行为与改造前一致：读 [FileTextAccess]，保存直写文件）。
+ */
 @Composable
 internal fun InlineTextEditorOverlay(
     file: File,
@@ -67,24 +76,103 @@ internal fun InlineTextEditorOverlay(
     onSaved: () -> Unit
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val feedback = LocalFeedback.current
     val cacheDir = context.cacheDir
 
-    var textFieldValue by remember(file.path) { mutableStateOf(TextFieldValue("")) }
-    var loading by remember(file.path) { mutableStateOf(true) }
-    var loadError by remember(file.path) { mutableStateOf<String?>(null) }
-    var dirty by remember(file.path) { mutableStateOf(false) }
-    var discardConfirm by remember { mutableStateOf(false) }
-    var showSearch by remember { mutableStateOf(false) }
-    var searchQuery by remember { mutableStateOf("") }
+    InlineTextEditorScaffold(
+        editorKey = file.path,
+        title = file.name,
+        loadFailedText = stringResource(R.string.editor_load_failed),
+        prompt = null,
+        load = { withContext(Dispatchers.IO) { FileTextAccess.readUtf8(file) } },
+        save = { newText ->
+            val ok = withContext(Dispatchers.IO) { FileTextAccess.writeUtf8(file, newText, cacheDir) }
+            if (ok) feedback.success(R.string.editor_saved) else feedback.error(R.string.editor_save_failed)
+            ok
+        },
+        onSaved = onSaved,
+        onClose = onClose
+    )
+}
 
-    LaunchedEffect(file.path) {
+/**
+ * ZIP 内文本条目直编（MT 规格 §4 第 4 条）。
+ *
+ * 内容由调用方在读阶段备好（[initialText]）——二进制 / 超大 / 加密 / 非文本后缀的判定
+ * 在打开编辑器之前就做完了，走到这里的必然是 UTF-8 明文。保存时弹「写回压缩包？」：
+ * - 写回 → [ArchiveUtils.writeZipEntryText] 只替换这一个条目，其他条目原样搬；
+ * - 丢弃 → 关闭编辑器，压缩包一个字节都不动。
+ */
+@Composable
+internal fun ZipEntryTextEditorOverlay(
+    zipFile: File,
+    entryPath: String,
+    initialText: String,
+    onClose: () -> Unit,
+    onSaved: () -> Unit
+) {
+    val feedback = LocalFeedback.current
+    val displayName = entryPath.trimEnd('/').substringAfterLast('/').ifEmpty { entryPath }
+
+    InlineTextEditorScaffold(
+        editorKey = "${zipFile.path}#$entryPath",
+        title = displayName,
+        loadFailedText = stringResource(R.string.archive_edit_read_failed),
+        prompt = EditorSavePrompt(
+            titleRes = R.string.archive_edit_writeback_title,
+            messageRes = R.string.archive_edit_writeback_msg,
+            confirmRes = R.string.archive_edit_writeback_ok,
+            discardRes = R.string.archive_edit_writeback_discard
+        ),
+        load = { initialText },
+        save = { newText ->
+            val ok = ArchiveUtils.writeZipEntryText(zipFile, entryPath, newText)
+            if (ok) feedback.success(R.string.archive_edit_writeback_done)
+            else feedback.error(R.string.archive_edit_writeback_failed)
+            ok
+        },
+        onSaved = onSaved,
+        onClose = onClose
+    )
+}
+
+/**
+ * 编辑器骨架：加载 / 编辑 / 搜索 / 保存确认。
+ *
+ * [load] 返回 null 表示读取失败（显示 [loadFailedText]）；[save] 返回 false 表示写入失败，
+ * 编辑器保持打开，用户可以重试或把内容复制出去。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun InlineTextEditorScaffold(
+    editorKey: String,
+    title: String,
+    loadFailedText: String,
+    prompt: EditorSavePrompt?,
+    load: suspend () -> String?,
+    save: suspend (String) -> Boolean,
+    onSaved: () -> Unit,
+    onClose: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val feedback = LocalFeedback.current
+
+    var textFieldValue by remember(editorKey) { mutableStateOf(TextFieldValue("")) }
+    var loading by remember(editorKey) { mutableStateOf(true) }
+    var loadError by remember(editorKey) { mutableStateOf<String?>(null) }
+    var dirty by remember(editorKey) { mutableStateOf(false) }
+    var saving by remember(editorKey) { mutableStateOf(false) }
+    var discardConfirm by remember(editorKey) { mutableStateOf(false) }
+    var pendingSave by remember(editorKey) { mutableStateOf<String?>(null) }
+    var showSearch by remember(editorKey) { mutableStateOf(false) }
+    var searchQuery by remember(editorKey) { mutableStateOf("") }
+
+    LaunchedEffect(editorKey) {
         loading = true
         loadError = null
-        val content = withContext(Dispatchers.IO) { FileTextAccess.readUtf8(file) }
+        val content = load()
         if (content == null) {
-            loadError = context.getString(R.string.editor_load_failed)
+            loadError = loadFailedText
             textFieldValue = TextFieldValue("")
         } else {
             textFieldValue = TextFieldValue(content)
@@ -116,6 +204,22 @@ internal fun InlineTextEditorOverlay(
         }
     }
 
+    fun commit(newText: String) {
+        if (saving) return
+        saving = true
+        scope.launch {
+            val ok = save(newText)
+            saving = false
+            if (ok) {
+                dirty = false
+                onSaved()
+                onClose()
+            } else {
+                feedback.error(R.string.error_generic)
+            }
+        }
+    }
+
     Dialog(
         onDismissRequest = { tryClose() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -126,7 +230,7 @@ internal fun InlineTextEditorOverlay(
                 TopAppBar(
                     title = {
                         Text(
-                            text = file.name,
+                            text = title,
                             maxLines = 1,
                             style = MaterialTheme.typography.titleMedium
                         )
@@ -142,21 +246,14 @@ internal fun InlineTextEditorOverlay(
                         }
                         TextButton(
                             onClick = {
-                                scope.launch {
-                                    val ok = withContext(Dispatchers.IO) {
-                                        FileTextAccess.writeUtf8(file, textFieldValue.text, cacheDir)
-                                    }
-                                    if (ok) {
-                                        dirty = false
-                                        feedback.success(R.string.editor_saved)
-                                        onSaved()
-                                        onClose()
-                                    } else {
-                                        feedback.error(R.string.editor_save_failed)
-                                    }
+                                if (prompt == null) {
+                                    commit(textFieldValue.text)
+                                } else {
+                                    // ZIP：先问「写回压缩包？」，确认后才动包
+                                    pendingSave = textFieldValue.text
                                 }
                             },
-                            enabled = !loading && loadError == null
+                            enabled = !loading && loadError == null && !saving
                         ) {
                             Text(stringResource(R.string.editor_save))
                         }
@@ -293,6 +390,34 @@ internal fun InlineTextEditorOverlay(
             dismissButton = {
                 TextButton(onClick = { discardConfirm = false }) {
                     Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
+    // ZIP 写回确认：「写回压缩包？」[写回 / 丢弃]
+    val savePrompt = prompt
+    val pendingText = pendingSave
+    if (savePrompt != null && pendingText != null) {
+        AlertDialog(
+            onDismissRequest = { pendingSave = null },
+            title = { Text(stringResource(savePrompt.titleRes)) },
+            text = { Text(stringResource(savePrompt.messageRes)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingSave = null
+                    commit(pendingText)
+                }) {
+                    Text(stringResource(savePrompt.confirmRes))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    // 丢弃：关闭编辑器，压缩包不动
+                    pendingSave = null
+                    onClose()
+                }) {
+                    Text(stringResource(savePrompt.discardRes))
                 }
             }
         )

@@ -258,6 +258,17 @@
     <string name="archive_rename_illegal">路径含非法字符</string>
     <string name="archive_rename_failed">重命名失败：目标已存在或源条目不存在</string>
     <string name="archive_rename_ok">已重命名</string>
+    <!-- ZIP 内直接编辑（MT 规格 §4 第 4 条） -->
+    <string name="archive_edit_not_editable">无法编辑二进制或超大文件</string>
+    <string name="archive_edit_readonly_format">该格式只读，无法编辑</string>
+    <string name="archive_edit_encrypted">该文件已加密，无法编辑</string>
+    <string name="archive_edit_read_failed">文件不存在或读取失败</string>
+    <string name="archive_edit_writeback_title">写回压缩包？</string>
+    <string name="archive_edit_writeback_msg">将用编辑后的内容替换压缩包内的这个文件，其他文件保持不变。</string>
+    <string name="archive_edit_writeback_ok">写回</string>
+    <string name="archive_edit_writeback_discard">丢弃</string>
+    <string name="archive_edit_writeback_done">已写回压缩包</string>
+    <string name="archive_edit_writeback_failed">写回失败：压缩包可能只读或已被占用</string>
     <string name="menu_rename_entry">重命名</string>
     <string name="extract_title">解压</string>
     <string name="extract_hint">将解压到当前目录下的文件夹</string>
@@ -273,7 +284,7 @@
     <string name="menu_extract">解压</string>
     <string name="menu_browse_archive">浏览压缩包</string>
     <string name="menu_compress_selection">压缩选中项</string>
-    <string name="archive_long_press_hint">点击进入文件夹；点击已选项目切换选择；长按复制/移动到另一栏</string>
+    <string name="archive_long_press_hint">点击进入文件夹；点击文本文件直接编辑并写回；长按复制/移动到另一栏</string>
     <string name="archive_selection_count">已选中 %1$d 项</string>
     <string name="archive_clear_selection">取消选择</string>
     <string name="archive_move_from_zip_ok">已移动到另一栏并从压缩包删除</string>

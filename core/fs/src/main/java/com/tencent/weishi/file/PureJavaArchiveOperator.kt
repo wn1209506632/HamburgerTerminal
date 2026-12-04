@@ -646,6 +646,181 @@ class PureJavaArchiveOperator : ArchiveOperator {
         }
     }
 
+    // ======================== ZIP 内单条目直编（MT §4 第 4 条） ========================
+
+    /**
+     * 读取 ZIP 内单个文本条目（「ZIP 内直接编辑」的读通路）。
+     *
+     * 只打开目标条目的流，不解压整包。失败原因分得细，UI 才能分别提示：
+     * 后缀不在白名单 → [ZipTextRead.NotText]；条目 > [maxBytes] 或前 8KB 含 NUL →
+     * [ZipTextRead.BinaryOrTooLarge]；加密条目 → [ZipTextRead.Encrypted]。
+     */
+    fun readZipEntryText(
+        archive: File,
+        entryPath: String,
+        maxBytes: Int = ZipTextEditPolicy.MAX_EDIT_BYTES
+    ): ZipTextRead {
+        val target = ZipEntryPolicy.normalizeEntryPath(entryPath)
+        if (target.isEmpty()) return ZipTextRead.NotText
+        if (!ZipTextEditPolicy.isTextName(target)) return ZipTextRead.NotText
+        if (!archive.exists() || !archive.canRead()) return ZipTextRead.Failed
+        try {
+            ZipFile.builder().setFile(archive).get().use { zf ->
+                val entry = zf.getEntry(target) ?: return ZipTextRead.NotFound
+                if (entry.isDirectory) return ZipTextRead.NotFound
+                if (entry.generalPurposeBit.usesEncryption()) return ZipTextRead.Encrypted
+                // 中央目录里的 size 未知（-1）时不据此拦，交给下面的读取上限兜底
+                if (entry.size > maxBytes) return ZipTextRead.BinaryOrTooLarge
+                val bytes = zf.getInputStream(entry).use { ins -> readAtMost(ins, maxBytes + 1) }
+                if (bytes.size > maxBytes) return ZipTextRead.BinaryOrTooLarge
+                if (ZipTextEditPolicy.looksBinary(bytes)) return ZipTextRead.BinaryOrTooLarge
+                val size = if (entry.size >= 0) entry.size else bytes.size.toLong()
+                return ZipTextRead.Ok(String(bytes, Charsets.UTF_8), size)
+            }
+        } catch (e: Exception) {
+            AppLog.e(TAG, "readZipEntryText failed: $target", e)
+            return ZipTextRead.Failed
+        }
+    }
+
+    /**
+     * 用新文本替换 ZIP 内单个条目（「ZIP 内直接编辑」的写回通路）。
+     *
+     * - 只换目标条目；其余条目逐条走 [copyZipEntryRaw] 原样搬进新包（内容字节不变），
+     *   不做「解压到磁盘再重新打包」；
+     * - 目标条目**沿用原条目的压缩方法**：原先是 STORED 就还是 STORED（重算 CRC +
+     *   compressedSize），原先是 DEFLATED 就按 [level] 重压（默认标准级）；
+     * - 先写同目录临时文件，成功后才替换原包；任何一步失败都不动原包。
+     */
+    fun replaceZipEntryText(
+        archive: File,
+        entryPath: String,
+        text: String,
+        level: ZipCompressLevel = ZipCompressLevel.NORMAL
+    ): Result<Unit> {
+        val target = ZipEntryPolicy.normalizeEntryPath(entryPath)
+        if (target.isEmpty()) return Result.failure(IOException("empty entry path"))
+        if (!archive.exists() || !archive.canRead()) {
+            return Result.failure(IOException("archive not readable"))
+        }
+        val content = text.toByteArray(Charsets.UTF_8)
+        val temp = File(archive.parentFile, ".${archive.name}.rebuild")
+        try {
+            var replaced = false
+            ZipArchiveOutputStream(BufferedOutputStream(FileOutputStream(temp))).use { zos ->
+                zos.setEncoding("UTF-8")
+                ZipFile.builder().setFile(archive).get().use { zf ->
+                    val en = zf.entries
+                    while (en.hasMoreElements()) {
+                        val e = en.nextElement()
+                        val name = e.name.replace('\\', '/')
+                        if (name != target) {
+                            // 其他条目：原始压缩字节整块搬运（不解压不重压）。
+                            // 老路径 [copyZipEntryRaw] 会「解压→按当前级别重压」，内容一致但
+                            // 压缩字节会变（实测 photo.png 65→59 字节），不符合「其他条目字节不变」。
+                            if (!copyZipEntryVerbatim(zf, e, zos, name)) {
+                                copyZipEntryRaw(zf, e, zos, name)
+                            }
+                        } else {
+                            writeReplacedEntry(zos, e, name, content, level)
+                            replaced = true
+                        }
+                    }
+                }
+            }
+            if (!replaced) {
+                temp.delete()
+                return Result.failure(IOException("entry not found: $target"))
+            }
+            if (!replaceTarget(temp, archive)) {
+                return Result.failure(IOException("replace archive failed"))
+            }
+            return Result.success(Unit)
+        } catch (e: Exception) {
+            AppLog.e(TAG, "replaceZipEntryText failed: $target", e)
+            temp.delete()
+            return Result.failure(IOException("replace entry failed: ${e.message}", e))
+        }
+    }
+
+    /** 写回时按原条目的压缩方法重写目标条目（属性/时间沿用原条目）。 */
+    private fun writeReplacedEntry(
+        zos: ZipArchiveOutputStream,
+        original: ZipArchiveEntry,
+        name: String,
+        content: ByteArray,
+        level: ZipCompressLevel
+    ) {
+        val entry = ZipArchiveEntry(name)
+        entry.time = original.time
+        entry.size = content.size.toLong()
+        entry.setInternalAttributes(original.internalAttributes)
+        entry.setExternalAttributes(original.externalAttributes)
+        if (original.method == ZipArchiveEntry.STORED) {
+            // 原本就没压缩：写回也不压，STORED 必须在写头之前给足 size + crc
+            entry.method = ZipArchiveEntry.STORED
+            entry.compressedSize = content.size.toLong()
+            val crc = java.util.zip.CRC32()
+            crc.update(content)
+            entry.crc = crc.value
+        } else {
+            entry.method = ZipArchiveEntry.DEFLATED
+            zos.setLevel(ZipEntryPolicy.deflateLevelFor(level, name).coerceIn(0, 9))
+        }
+        zos.putArchiveEntry(entry)
+        if (content.isNotEmpty()) zos.write(content)
+        zos.closeArchiveEntry()
+    }
+
+    /**
+     * 原样搬运条目：压缩字节、crc、compressedSize 全部照抄，不解压不重压。
+     *
+     * ZIP 内直编写回时用来保证「其他条目字节不变」（MT §4 第 4 条）。
+     *
+     * @return false 表示该条目缺少必要元数据（size / compressedSize / crc 未知），
+     *   调用方应退回 [copyZipEntryRaw]；返回 false 时**没有**写过任何字节。
+     */
+    private fun copyZipEntryVerbatim(
+        zf: ZipFile, entry: ZipArchiveEntry, zos: ZipArchiveOutputStream,
+        newName: String = entry.name
+    ): Boolean {
+        if (entry.isDirectory) {
+            copyZipEntryRaw(zf, entry, zos, newName)
+            return true
+        }
+        if (entry.size < 0 || entry.compressedSize < 0 || entry.crc < 0) return false
+        val newEntry = ZipArchiveEntry(newName)
+        newEntry.time = entry.time
+        newEntry.method = entry.method
+        newEntry.size = entry.size
+        newEntry.compressedSize = entry.compressedSize
+        newEntry.crc = entry.crc
+        newEntry.setInternalAttributes(entry.internalAttributes)
+        newEntry.setExternalAttributes(entry.externalAttributes)
+        for (extra in entry.extraFields) {
+            newEntry.addExtraField(extra)
+        }
+        zf.getRawInputStream(entry).use { raw ->
+            zos.addRawArchiveEntry(newEntry, raw)
+        }
+        return true
+    }
+
+    /** 最多读 [cap] 字节（多读 1 字节即可判定「超限」，不必读完整个条目）。 */
+    private fun readAtMost(ins: InputStream, cap: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream(minOf(cap, BUF).coerceAtLeast(64))
+        val buf = ByteArray(BUF)
+        var total = 0
+        while (total < cap) {
+            val want = minOf(buf.size, cap - total)
+            val n = ins.read(buf, 0, want)
+            if (n <= 0) break
+            out.write(buf, 0, n)
+            total += n
+        }
+        return out.toByteArray()
+    }
+
     /** 用临时文件替换目标（同目录 rename，失败退回流复制）。 */
     private fun replaceTarget(temp: File, target: File): Boolean {
         if (target.exists() && !target.delete()) {
