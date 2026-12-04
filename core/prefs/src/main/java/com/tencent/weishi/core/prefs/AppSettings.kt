@@ -41,6 +41,33 @@ class AppSettings(context: Context) {
             p.edit().putBoolean(KEY_SORT_ASC, v).apply()
         }
 
+    // ── 安装包提取页：过滤与排序（三项都落盘，重启后保持） ──
+
+    /**
+     * 是否把系统应用也列进安装包提取页。
+     *
+     * 默认 false：只显示用户自己装的 app —— 系统应用动辄两百多个，混在一起根本翻不到目标。
+     */
+    var apkShowSystem: Boolean
+        get() = p.getBoolean(KEY_APK_SHOW_SYSTEM, false)
+        set(v) {
+            p.edit().putBoolean(KEY_APK_SHOW_SYSTEM, v).apply()
+        }
+
+    /** 安装包提取页排序键：0=安装时间 1=包名 */
+    var apkSortKey: Int
+        get() = p.getInt(KEY_APK_SORT_KEY, 0)
+        set(v) {
+            p.edit().putInt(KEY_APK_SORT_KEY, v.coerceIn(0, 1)).apply()
+        }
+
+    /** 安装包提取页排序方向：true=升序，false=降序（默认降序，最近装的在前） */
+    var apkSortAscending: Boolean
+        get() = p.getBoolean(KEY_APK_SORT_ASC, false)
+        set(v) {
+            p.edit().putBoolean(KEY_APK_SORT_ASC, v).apply()
+        }
+
     /**
      * 名称过滤 —— **仅内存，不持久化**（P3-B1）。
      *
@@ -253,6 +280,9 @@ class AppSettings(context: Context) {
         private const val KEY_HIDDEN = "show_hidden"
         private const val KEY_SORT_MODE = "sort_mode"
         private const val KEY_SORT_ASC = "sort_asc"
+        private const val KEY_APK_SHOW_SYSTEM = "apk_show_system"
+        private const val KEY_APK_SORT_KEY = "apk_sort_key"
+        private const val KEY_APK_SORT_ASC = "apk_sort_asc"
         private const val KEY_FILTER = "name_filter"
         private const val KEY_HOME_L = "home_left"
         private const val KEY_HOME_R = "home_right"

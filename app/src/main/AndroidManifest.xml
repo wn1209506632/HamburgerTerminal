@@ -17,6 +17,14 @@
     <!-- 安装 APK 权限（非 Root 安装回退路径） -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <!--
+      安装包提取要能「看见全部已装包」：targetSdk 30+ 的包可见性默认只放行带 LAUNCHER 的 app，
+      com.oplus.riderMode / com.unionpay.tsmservice 这类没有启动图标的包会被静默漏掉，
+      列表数量和 `pm list packages -3` 对不上，用户也就提不出它们的包。
+    -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
+
     <!-- Termux 外调执行：需在系统设置 → 应用 → 本应用 → 权限 → 其他权限 中授予 -->
     <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
 

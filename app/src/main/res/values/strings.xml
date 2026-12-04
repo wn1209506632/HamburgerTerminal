@@ -153,6 +153,16 @@
     <!-- 安装包提取 -->
     <string name="apk_extract_action">提取</string>
     <string name="apk_saved_path">已保存：%1$s</string>
+    <string name="apk_menu_more">更多选项</string>
+    <string name="apk_menu_show_system">显示系统应用</string>
+    <string name="apk_menu_sort_time">按安装时间</string>
+    <string name="apk_menu_sort_package">按包名</string>
+    <string name="apk_menu_order_asc">升序</string>
+    <string name="apk_menu_order_desc">降序</string>
+    <string name="apk_item_meta">%1$s · %2$s</string>
+    <string name="apk_install_date_unknown">未知</string>
+    <string name="apk_badge_system">系统</string>
+    <string name="apk_count">共 %1$d 个应用</string>
 
     <!-- 内置文本编辑器 -->
     <string name="editor_loading">正在读取…</string>

@@ -1,10 +1,8 @@
 package com.tencent.weishi.apk
 
-import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Build
 import android.os.Environment
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,12 +13,18 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -41,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import com.tencent.weishi.R
+import com.tencent.weishi.core.prefs.AppSettings
 import com.tencent.weishi.file.ui.FeedbackHost
 import com.tencent.weishi.file.ui.FeedbackSnackbarHost
 import com.tencent.weishi.file.ui.LocalFeedback
@@ -50,12 +55,6 @@ import java.io.FileOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-private data class LaunchableApp(
-    val label: String,
-    val packageName: String,
-    val sourceApk: String
-)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -75,25 +74,30 @@ private fun ApkExtractContent(
     val context = LocalContext.current
     val feedback = LocalFeedback.current
     val scope = rememberCoroutineScope()
-    var apps by remember { mutableStateOf<List<LaunchableApp>>(emptyList()) }
+    val settings = remember(context) { AppSettings(context) }
+
+    var allApps by remember { mutableStateOf<List<ApkAppEntry>>(emptyList()) }
     var searchQuery by remember { mutableStateOf("") }
-    
+    var menuOpen by remember { mutableStateOf(false) }
+
+    // 三个选择都以落盘值为初值：重启 App 后菜单上的勾还停在用户上次选的那一格
+    var showSystem by remember { mutableStateOf(settings.apkShowSystem) }
+    var sortKey by remember { mutableStateOf(ApkSortKey.fromStored(settings.apkSortKey)) }
+    var sortAscending by remember { mutableStateOf(settings.apkSortAscending) }
+
+    // 全量（含系统应用）只扫一次，开关/排序全在内存里重算
     LaunchedEffect(Unit) {
-        apps = withContext(Dispatchers.Default) { loadLaunchableApps(context.packageManager) }
+        allApps = withContext(Dispatchers.Default) { loadApkApps(context.packageManager) }
     }
-    
-    val filteredApps = remember(apps, searchQuery) {
-        if (searchQuery.isBlank()) {
-            apps
-        } else {
-            val query = searchQuery.lowercase()
-            apps.filter { 
-                it.label.lowercase().contains(query) || 
-                it.packageName.lowercase().contains(query)
-            }
-        }
+
+    val visibleApps = remember(allApps, searchQuery, showSystem, sortKey, sortAscending) {
+        sortApkApps(
+            filterApkApps(allApps, showSystem = showSystem, query = searchQuery),
+            key = sortKey,
+            ascending = sortAscending,
+        )
     }
-    
+
     Scaffold(
         snackbarHost = { FeedbackSnackbarHost(feedbackHost) },
         topBar = {
@@ -102,6 +106,64 @@ private fun ApkExtractContent(
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
+                    }
+                },
+                actions = {
+                    Box {
+                        IconButton(onClick = { menuOpen = true }) {
+                            Icon(
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = stringResource(R.string.apk_menu_more)
+                            )
+                        }
+                        // 菜单项点完不关：这几项一般是连着调两三个，关一次烦一次
+                        DropdownMenu(
+                            expanded = menuOpen,
+                            onDismissRequest = { menuOpen = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.apk_menu_show_system)) },
+                                trailingIcon = if (showSystem) checkIcon() else null,
+                                onClick = {
+                                    showSystem = !showSystem
+                                    settings.apkShowSystem = showSystem
+                                }
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.apk_menu_sort_time)) },
+                                trailingIcon = if (sortKey == ApkSortKey.INSTALL_TIME) checkIcon() else null,
+                                onClick = {
+                                    sortKey = ApkSortKey.INSTALL_TIME
+                                    settings.apkSortKey = sortKey.stored
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.apk_menu_sort_package)) },
+                                trailingIcon = if (sortKey == ApkSortKey.PACKAGE_NAME) checkIcon() else null,
+                                onClick = {
+                                    sortKey = ApkSortKey.PACKAGE_NAME
+                                    settings.apkSortKey = sortKey.stored
+                                }
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.apk_menu_order_asc)) },
+                                trailingIcon = if (sortAscending) checkIcon() else null,
+                                onClick = {
+                                    sortAscending = true
+                                    settings.apkSortAscending = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.apk_menu_order_desc)) },
+                                trailingIcon = if (!sortAscending) checkIcon() else null,
+                                onClick = {
+                                    sortAscending = false
+                                    settings.apkSortAscending = false
+                                }
+                            )
+                        }
                     }
                 }
             )
@@ -112,7 +174,7 @@ private fun ApkExtractContent(
                 .padding(padding)
                 .fillMaxSize()
         ) {
-            androidx.compose.material3.OutlinedTextField(
+            OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
                 modifier = Modifier
@@ -121,125 +183,117 @@ private fun ApkExtractContent(
                 placeholder = { Text(stringResource(R.string.apk_search_hint)) },
                 singleLine = true,
                 leadingIcon = {
-                    Icon(
-                        imageVector = androidx.compose.material.icons.Icons.Default.Search,
-                        contentDescription = null
-                    )
+                    Icon(imageVector = Icons.Default.Search, contentDescription = null)
                 },
                 trailingIcon = {
                     if (searchQuery.isNotEmpty()) {
                         IconButton(onClick = { searchQuery = "" }) {
-                            Icon(
-                                imageVector = androidx.compose.material.icons.Icons.Default.Clear,
-                                contentDescription = null
-                            )
+                            Icon(imageVector = Icons.Default.Clear, contentDescription = null)
                         }
                     }
                 }
             )
+            // 计数跟过滤结果走：勾了系统应用立刻能看出总数变了，也方便和 adb 对账
+            Text(
+                text = stringResource(R.string.apk_count, visibleApps.size),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
+            )
             LazyColumn(
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(filteredApps, key = { it.packageName }) { app ->
-                val pm = context.packageManager
-                val bmp = remember(app.packageName) {
-                    try {
-                        pm.getApplicationIcon(app.packageName).toBitmap(48, 48).asImageBitmap()
-                    } catch (_: Exception) {
-                        null
+                items(visibleApps, key = { it.packageName }) { app ->
+                    val pm = context.packageManager
+                    val bmp = remember(app.packageName) {
+                        try {
+                            pm.getApplicationIcon(app.packageName).toBitmap(48, 48).asImageBitmap()
+                        } catch (_: Exception) {
+                            null
+                        }
                     }
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (bmp != null) {
-                        Image(bitmap = bmp, contentDescription = null, modifier = Modifier.size(40.dp))
-                    } else {
-                        Text("📦", modifier = Modifier.size(40.dp), fontSize = 28.sp)
+                    val installDate = remember(app.firstInstallTime) {
+                        formatInstallDate(app.firstInstallTime)
                     }
-                    Column(
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 10.dp)
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(app.label, style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            app.packageName,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    TextButton(
-                        onClick = {
-                            scope.launch {
-                                val path = withContext(Dispatchers.IO) {
-                                    extractApkToAppDownload(context, app.sourceApk, app.label)
-                                }
-                                if (path != null) {
-                                    feedback.success(context.getString(R.string.apk_saved_path, path))
-                                } else {
-                                    feedback.error(context.getString(R.string.error_generic))
+                        if (bmp != null) {
+                            Image(bitmap = bmp, contentDescription = null, modifier = Modifier.size(40.dp))
+                        } else {
+                            Text("📦", modifier = Modifier.size(40.dp), fontSize = 28.sp)
+                        }
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 10.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(app.label, style = MaterialTheme.typography.titleSmall)
+                                if (app.isSystem) {
+                                    Text(
+                                        text = stringResource(R.string.apk_badge_system),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.tertiary,
+                                        modifier = Modifier.padding(start = 6.dp)
+                                    )
                                 }
                             }
+                            // 安装时间 + 包名：排序对不对，肉眼扫一下就看得出来
+                            Text(
+                                text = stringResource(
+                                    R.string.apk_item_meta,
+                                    installDate.ifEmpty { stringResource(R.string.apk_install_date_unknown) },
+                                    app.packageName
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
-                    ) {
-                        Text(stringResource(R.string.apk_extract_action))
+                        TextButton(
+                            onClick = {
+                                scope.launch {
+                                    val path = withContext(Dispatchers.IO) {
+                                        extractApkToAppDownload(context, app.sourceApk, app.label)
+                                    }
+                                    if (path != null) {
+                                        feedback.success(context.getString(R.string.apk_saved_path, path))
+                                    } else {
+                                        feedback.error(context.getString(R.string.error_generic))
+                                    }
+                                }
+                            }
+                        ) {
+                            Text(stringResource(R.string.apk_extract_action))
+                        }
                     }
                 }
-            }
             }
         }
     }
 }
 
-private fun loadLaunchableApps(pm: PackageManager): List<LaunchableApp> {
-    val packages = try {
-        @Suppress("DEPRECATION")
-        if (Build.VERSION.SDK_INT >= 33) {
-            pm.getInstalledPackages(PackageManager.PackageInfoFlags.of(PackageManager.GET_META_DATA.toLong()))
-        } else {
-            pm.getInstalledPackages(PackageManager.GET_META_DATA)
-        }
-    } catch (_: Exception) {
-        emptyList()
-    }
-    
-    val out = ArrayList<LaunchableApp>(packages.size)
-    for (pkg in packages) {
-        val ai = pkg.applicationInfo ?: continue
-        // 尝试获取所有可能的APK路径
-        val sourceDir = ai.sourceDir
-        if (sourceDir.isNullOrEmpty()) continue
-        
-        // 验证文件是否可读
-        val srcFile = java.io.File(sourceDir)
-        if (!srcFile.exists() || !srcFile.canRead()) continue
-        
-        val label = try {
-            pm.getApplicationLabel(ai).toString()
-        } catch (_: Exception) {
-            ai.packageName
-        }
-        out.add(LaunchableApp(label, ai.packageName, sourceDir))
-    }
-    return out.sortedBy { it.label.lowercase() }
+/** 菜单里「当前选中」的勾。四个菜单项共用一处，省得每个 onclick 里各写一遍。 */
+@Composable
+private fun checkIcon(): (@Composable () -> Unit) = {
+    Icon(imageVector = Icons.Default.Check, contentDescription = null)
 }
 
 private fun extractApkToAppDownload(context: android.content.Context, sourceApk: String, label: String): String? {
     return try {
         val src = File(sourceApk)
         if (!src.exists() || !src.isFile) return null
-        
+
         // 使用公共 Download 文件夹
         val download = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
         if (!download.exists()) download.mkdirs()
-        
+
         val safe = label.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(80)
         val dst = File(download, "$safe.apk")
-        
+
         FileInputStream(src).use { inp ->
             FileOutputStream(dst).use { out -> inp.copyTo(out) }
         }
