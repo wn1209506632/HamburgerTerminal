@@ -4,7 +4,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
-import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -42,6 +41,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import com.tencent.weishi.R
+import com.tencent.weishi.file.ui.FeedbackHost
+import com.tencent.weishi.file.ui.FeedbackSnackbarHost
+import com.tencent.weishi.file.ui.LocalFeedback
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -58,7 +60,20 @@ private data class LaunchableApp(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ApkExtractScreen(onBack: () -> Unit) {
+    // B8 漏网页：这里也挂统一反馈宿主，页面内所有结果走 Snackbar，不再弹 Toast
+    FeedbackHost { feedbackHost ->
+        ApkExtractContent(onBack = onBack, feedbackHost = feedbackHost)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ApkExtractContent(
+    onBack: () -> Unit,
+    feedbackHost: com.tencent.weishi.file.ui.FeedbackHostState,
+) {
     val context = LocalContext.current
+    val feedback = LocalFeedback.current
     val scope = rememberCoroutineScope()
     var apps by remember { mutableStateOf<List<LaunchableApp>>(emptyList()) }
     var searchQuery by remember { mutableStateOf("") }
@@ -80,6 +95,7 @@ fun ApkExtractScreen(onBack: () -> Unit) {
     }
     
     Scaffold(
+        snackbarHost = { FeedbackSnackbarHost(feedbackHost) },
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.drawer_apk_extract)) },
@@ -162,15 +178,11 @@ fun ApkExtractScreen(onBack: () -> Unit) {
                                 val path = withContext(Dispatchers.IO) {
                                     extractApkToAppDownload(context, app.sourceApk, app.label)
                                 }
-                                Toast.makeText(
-                                    context,
-                                    if (path != null) {
-                                        context.getString(R.string.apk_saved_path, path)
-                                    } else {
-                                        context.getString(R.string.error_generic)
-                                    },
-                                    Toast.LENGTH_LONG
-                                ).show()
+                                if (path != null) {
+                                    feedback.success(context.getString(R.string.apk_saved_path, path))
+                                } else {
+                                    feedback.error(context.getString(R.string.error_generic))
+                                }
                             }
                         }
                     ) {

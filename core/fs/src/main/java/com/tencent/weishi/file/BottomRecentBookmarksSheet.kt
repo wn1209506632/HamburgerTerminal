@@ -1,8 +1,6 @@
 package com.tencent.weishi.file
 
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,71 +12,49 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.tencent.weishi.core.res.R
 import com.tencent.weishi.core.prefs.AppSettings
-import com.tencent.weishi.designsystem.MtFolderAccent
-import com.tencent.weishi.designsystem.MtLightSecondary
+import com.tencent.weishi.designsystem.appColors
 import java.io.File
 
-@OptIn(ExperimentalFoundationApi::class)
+/**
+ * 底栏上拉面板：**只放最近访问**。
+ *
+ * 书签已统一收敛到侧栏（长按拖动排序 / 右滑删除），这里不再提供书签页签，
+ * 否则又会出现两套书签入口、两套交互的问题。
+ */
 @Composable
 internal fun BottomRecentBookmarksSheetContent(
     settings: AppSettings,
     onOpenPath: (File) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var tab by remember { mutableIntStateOf(0) }
-    val paths = if (tab == 0) settings.recentPaths() else settings.bookmarks()
-    
+    val c = MaterialTheme.appColors
+    val paths = settings.recentPaths()
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(bottom = 4.dp)
     ) {
-        TabRow(selectedTabIndex = tab) {
-            Tab(
-                selected = tab == 0,
-                onClick = { tab = 0 },
-                text = { Text(stringResource(R.string.sheet_tab_recent)) }
-            )
-            Tab(
-                selected = tab == 1,
-                onClick = { tab = 1 },
-                text = { Text(stringResource(R.string.sheet_tab_bookmarks)) }
-            )
-        }
+        Text(
+            text = stringResource(R.string.sheet_tab_recent),
+            style = MaterialTheme.typography.titleSmall,
+            color = c.textPrimary,
+            modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 8.dp)
+        )
         HorizontalDivider()
-        // 书签分组副标题：主标题还是「书签」页签，这里只补一句
-        if (tab == 1) {
-            Text(
-                text = stringResource(R.string.drawer_bookmarks_group),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 16.dp, top = 6.dp)
-            )
-        }
         if (paths.isEmpty()) {
             Column(
                 modifier = Modifier
@@ -87,111 +63,57 @@ internal fun BottomRecentBookmarksSheetContent(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = stringResource(
-                        if (tab == 1) R.string.bookmarks_empty_title else R.string.recent_empty_title
-                    ),
+                    text = stringResource(R.string.recent_empty_title),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = c.textSecondary
                 )
-                if (tab == 1) {
-                    Text(
-                        text = stringResource(R.string.bookmarks_empty_sub),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 6.dp)
-                    )
-                }
             }
         } else {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 420.dp)
-        ) {
-            items(paths, key = { it }) { path ->
-                var menuOpen by remember { mutableStateOf(false) }
-                val f = File(path)
-                val title = f.name.ifEmpty { path }
-                val isBookmarkTab = tab == 1
-                
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .combinedClickable(
-                            onClick = {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+            ) {
+                items(paths, key = { it }) { path ->
+                    val f = File(path)
+                    val title = f.name.ifEmpty { path }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
                                 if (FileLister.canOpenDir(f)) {
                                     onOpenPath(f)
                                     onDismiss()
                                 }
-                            },
-                            onLongClick = {
-                                if (isBookmarkTab) {
-                                    menuOpen = true
-                                }
                             }
-                        )
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "▣",
-                        modifier = Modifier.size(36.dp),
-                        fontSize = 22.sp,
-                        color = MtFolderAccent
-                    )
-                    Column(Modifier.padding(start = 12.dp).weight(1f)) {
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text(
-                            title,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = Color(0xFF1A1A1A)
+                            text = "▣",
+                            modifier = Modifier.size(36.dp),
+                            style = MaterialTheme.typography.titleLarge,
+                            color = c.accent
                         )
-                        Text(
-                            path,
-                            fontSize = 12.sp,
-                            color = MtLightSecondary,
-                            maxLines = 2
-                        )
-                    }
-                    
-                    // 书签长按菜单
-                    if (isBookmarkTab) {
-                        DropdownMenu(
-                            expanded = menuOpen,
-                            onDismissRequest = { menuOpen = false }
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("删除书签") },
-                                onClick = {
-                                    menuOpen = false
-                                    settings.removeBookmark(path)
-                                }
+                        Column(Modifier.padding(start = 12.dp).weight(1f)) {
+                            Text(
+                                title,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = c.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                            val currentIndex = paths.indexOf(path)
-                            if (currentIndex > 0) {
-                                DropdownMenuItem(
-                                    text = { Text("上移") },
-                                    onClick = {
-                                        menuOpen = false
-                                        settings.moveBookmarkUp(path)
-                                    }
-                                )
-                            }
-                            if (currentIndex < paths.size - 1) {
-                                DropdownMenuItem(
-                                    text = { Text("下移") },
-                                    onClick = {
-                                        menuOpen = false
-                                        settings.moveBookmarkDown(path)
-                                    }
-                                )
-                            }
+                            Text(
+                                path,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.textSecondary,
+                                maxLines = 2
+                            )
                         }
                     }
+                    HorizontalDivider(color = c.divider.copy(alpha = 0.4f))
                 }
-                HorizontalDivider(color = Color(0x11000000))
             }
-        }
         }
         Box(
             modifier = Modifier
@@ -203,7 +125,7 @@ internal fun BottomRecentBookmarksSheetContent(
                 Icon(
                     Icons.Default.KeyboardArrowDown,
                     contentDescription = stringResource(R.string.sheet_collapse),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    tint = c.textSecondary
                 )
             }
         }

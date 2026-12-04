@@ -3,7 +3,6 @@ package com.tencent.weishi.file.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.widget.Toast
 import android.util.Log
 import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
@@ -192,8 +191,8 @@ object FeedbackBus {
     /**
      * 当前挂载的宿主数量。
      *
-     * 没有宿主（app 模块的独立页面、单测、还没包 FeedbackHost 的子树）时退回 Toast：
-     * 宁可提示样式旧一点，也不能让错误信息彻底消失 —— 静默失败比 Toast 更难查。
+     * 没有宿主（单测、还没包 FeedbackHost 的子树）时只打日志：
+     * 静默丢弃与静默弹旧样式都不是目标，日志至少留得下排查线索。
      */
     private val attachedHosts = java.util.concurrent.atomic.AtomicInteger(0)
 
@@ -217,11 +216,10 @@ object FeedbackBus {
         if (hasHost()) {
             post(message, kind)
         } else {
-            Toast.makeText(
-                context,
-                message,
-                if (kind == FeedbackKind.ERROR) Toast.LENGTH_LONG else Toast.LENGTH_SHORT,
-            ).show()
+            // 没有宿主时只落日志，绝不弹系统 Toast：
+            // 所有独立页面（含 ApkExtractScreen）都自己包 FeedbackHost，
+            // 这里再兜底弹 Toast 会绕开统一的停留时长 / 长按复制，也破了 Toast 棘轮。
+            Log.w("FeedbackBus", "[${kind.name}] $message")
         }
     }
 

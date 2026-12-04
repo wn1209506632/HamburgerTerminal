@@ -3,6 +3,7 @@ package com.tencent.weishi.core.terminal
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.res.Configuration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -11,6 +12,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
@@ -45,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.tencent.weishi.core.common.ShellEscape
@@ -338,6 +342,11 @@ fun TerminalScreen(
 
     val embeddedBin = remember(context) { File(context.filesDir, "termux/usr/bin").absolutePath }
     val cfg = LocalConfiguration.current
+    val density = LocalDensity.current
+    // 横屏 + 键盘弹出时可用高度只剩几十 dp：收起顶栏和快捷键栏，把空间全留给 PTY。
+    // 不这么做 weight(1f) 会被压成 0，点按/回车落到顶栏按钮上，表现就是「回车退回文件列表」。
+    val compactForIme = cfg.orientation == Configuration.ORIENTATION_LANDSCAPE &&
+        WindowInsets.ime.getBottom(density) > 0
     val fallbackCols = remember(cfg) { max(40, cfg.screenWidthDp / 6).coerceAtMost(200) }
     val fallbackRows = remember(cfg) { max(20, cfg.screenHeightDp / 14).coerceAtMost(120) }
 
@@ -454,7 +463,7 @@ fun TerminalScreen(
             .imePadding(),
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
-            if (!fullscreen) {
+            if (!fullscreen && !compactForIme) {
                 TopAppBar(
                     title = {
                         Column {
@@ -518,27 +527,29 @@ fun TerminalScreen(
                     }
                 },
             )
-            TerminalKeyBar(
-                foreground = fgColor,
-                background = keyBarColor,
-                ctrlActive = ctrlActive,
-                altActive = altActive,
-                onKey = { seq ->
-                    pty.write(seq)
-                    // 按键栏是 Compose 控件，点完把焦点还给 TerminalView，键盘输入才能继续进 PTY
-                    pty.requestFocus()
-                },
-                onCtrlToggle = {
-                    pty.client?.toggleCtrl()
-                    ctrlActive = pty.client?.ctrlPressed ?: !ctrlActive
-                },
-                onAltToggle = {
-                    pty.client?.toggleAlt()
-                    altActive = pty.client?.altPressed ?: !altActive
-                },
-                onMore = { showMore = true },
-                onFullscreenToggle = { fullscreen = !fullscreen },
-            )
+            if (!compactForIme) {
+                TerminalKeyBar(
+                    foreground = fgColor,
+                    background = keyBarColor,
+                    ctrlActive = ctrlActive,
+                    altActive = altActive,
+                    onKey = { seq ->
+                        pty.write(seq)
+                        // 按键栏是 Compose 控件，点完把焦点还给 TerminalView，键盘输入才能继续进 PTY
+                        pty.requestFocus()
+                    },
+                    onCtrlToggle = {
+                        pty.client?.toggleCtrl()
+                        ctrlActive = pty.client?.ctrlPressed ?: !ctrlActive
+                    },
+                    onAltToggle = {
+                        pty.client?.toggleAlt()
+                        altActive = pty.client?.altPressed ?: !altActive
+                    },
+                    onMore = { showMore = true },
+                    onFullscreenToggle = { fullscreen = !fullscreen },
+                )
+            }
         }
     }
 

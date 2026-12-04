@@ -71,8 +71,6 @@ internal fun MtDialogs(
     setProps: (File?) -> Unit,
     dialogSort: Boolean,
     setSort: (Boolean) -> Unit,
-    dialogBookmarks: Boolean,
-    setBookmarks: (Boolean) -> Unit,
     dialogSettings: Boolean,
     setSettings: (Boolean) -> Unit,
     dialogPathJump: Boolean,
@@ -251,45 +249,6 @@ internal fun MtDialogs(
             },
             confirmButton = {
                 TextButton(onClick = { setSort(false); refresh() }) { Text(stringResource(R.string.ok)) }
-            }
-        )
-    }
-
-    if (dialogBookmarks) {
-        val marks = settings.bookmarks()
-        AlertDialog(
-            onDismissRequest = { setBookmarks(false) },
-            title = { Text(stringResource(R.string.menu_bookmarks)) },
-            text = {
-                Column(modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
-                    marks.forEach { path ->
-                        TextButton(onClick = {
-                            // 书签跳转统一走 navigateTo（内含可读性判断与刷新）
-                            vm.navigateTo(vm.activePane, File(path))
-                            setBookmarks(false)
-                        }) {
-                            Text(path, color = accentCol, style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                    if (marks.isEmpty()) {
-                        Column {
-                            Text(
-                                text = stringResource(R.string.bookmarks_empty_title),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = c.textSecondary
-                            )
-                            Text(
-                                text = stringResource(R.string.bookmarks_empty_sub),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = c.textTertiary,
-                                modifier = Modifier.padding(top = 6.dp)
-                            )
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { setBookmarks(false) }) { Text(stringResource(R.string.ok)) }
             }
         )
     }

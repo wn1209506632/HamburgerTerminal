@@ -67,6 +67,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -182,7 +183,8 @@ private fun DualPaneFileScreenBody(
     var dialogRename by remember { mutableStateOf<File?>(null) }
     var dialogProps by remember { mutableStateOf<File?>(null) }
     var dialogSort by remember { mutableStateOf(false) }
-    var dialogBookmarks by remember { mutableStateOf(false) }
+    // 底栏书签按钮：自增信号 → 侧栏展开并滚到书签分组（旧弹窗入口已删，全 App 只剩侧栏这一套书签 UI）
+    var bookmarksFocusSignal by remember { mutableIntStateOf(0) }
     var dialogSettings by remember { mutableStateOf(false) }
     var overflowOpen by remember { mutableStateOf(false) }
     // B6 详情模式：文件名多行显示（默认单行固定行高，保证滑选区间按真实行索引算得准）
@@ -504,6 +506,7 @@ private fun DualPaneFileScreenBody(
                 modifier = Modifier.fillMaxHeight(),
                 settings = settings,
                 drawerOpen = drawerState.isOpen,
+                focusBookmarksSignal = bookmarksFocusSignal,
                 onDarkThemeChange = onDarkThemeChange,
                 onOpenBookmark = { path ->
                     scope.launch {
@@ -795,7 +798,11 @@ private fun DualPaneFileScreenBody(
                         contentTint = bottomIconTint,
                         onExpandSheet = { bottomSheetOpen = true },
                         onAdd = { dialogPickCreate = vm.activePane },
-                        onOpenBookmarks = { dialogBookmarks = true },
+                        onOpenBookmarks = {
+                            // 与侧栏合并：不再开旧 AlertDialog，直接打开侧栏并聚焦书签分组
+                            bookmarksFocusSignal++
+                            scope.launch { drawerState.open() }
+                        },
                         onLongPressUp = { dialogPathJump = true }
                     )
                 }
@@ -985,8 +992,6 @@ private fun DualPaneFileScreenBody(
         setProps = { dialogProps = it },
         dialogSort = dialogSort,
         setSort = { dialogSort = it },
-        dialogBookmarks = dialogBookmarks,
-        setBookmarks = { dialogBookmarks = it },
         dialogSettings = dialogSettings,
         setSettings = { dialogSettings = it },
         dialogPathJump = dialogPathJump,

@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import com.tencent.weishi.core.common.AppLog
 import com.tencent.weishi.core.prefs.AppSettings
@@ -26,6 +27,9 @@ import kotlinx.coroutines.launch
 import java.io.File
 
 private const val TAG = "DualPaneViewModel"
+private const val KEY_LEFT_DIR = "left_dir"
+private const val KEY_RIGHT_DIR = "right_dir"
+private const val KEY_ACTIVE_PANE = "active_pane"
 
 /**
  * 搜索页的内存态（P3-B2b）。放 VM 而不是 Composable 局部状态：
@@ -41,10 +45,16 @@ data class SearchViewState(
 
 /**
  * 双栏路径、浏览器式前进/后退栈、选中项与跨栏传输。
+ *
+ * @param savedState 当前两栏路径 / 活动栏落盘（SavedStateHandle）。
+ *   旋转时 ViewModel 本身不会重建，这个参数不参与；但进程被系统回收后恢复、
+ *   或 ROM 强制重建 Activity 时，靠它把用户拉回原目录，而不是默认首页。
  */
-class DualPaneViewModel : ViewModel() {
+class DualPaneViewModel(
+    private val savedState: SavedStateHandle = SavedStateHandle(),
+) : ViewModel() {
 
-    var activePane by mutableIntStateOf(0)
+    var activePane by mutableIntStateOf(savedState.get<Int>(KEY_ACTIVE_PANE) ?: 0)
         private set
     
     // 标记是否有外部Intent，用于禁用主页设置
@@ -178,10 +188,14 @@ class DualPaneViewModel : ViewModel() {
         super.onCleared()
     }
 
-    var leftDir by mutableStateOf(defaultRoot())
+    var leftDir by mutableStateOf(
+        savedState.get<String>(KEY_LEFT_DIR)?.let(::File) ?: defaultRoot()
+    )
         private set
 
-    var rightDir by mutableStateOf(defaultRoot())
+    var rightDir by mutableStateOf(
+        savedState.get<String>(KEY_RIGHT_DIR)?.let(::File) ?: defaultRoot()
+    )
         private set
 
     /**
@@ -196,9 +210,24 @@ class DualPaneViewModel : ViewModel() {
         onPathChanged = { pane, path -> applyPath(pane, File(path)) }
     )
 
+    /** 首页设置是否已应用；恢复场景在 init 里直接置 true，避免顶掉恢复出来的目录。 */
+    private var appliedSavedHomeOnLaunch = false
+
     init {
         navigator.seed(0, leftDir.absolutePath)
         navigator.seed(1, rightDir.absolutePath)
+        // SavedStateHandle 里已有路径 = 这次是「恢复」而不是冷启动：
+        // 别再让 applySavedHomeOnLaunch 把用户拉回首页设置，把恢复出来的目录顶掉。
+        if (savedState.contains(KEY_LEFT_DIR) || savedState.contains(KEY_RIGHT_DIR)) {
+            appliedSavedHomeOnLaunch = true
+        }
+    }
+
+    /** 当前目录写进 SavedStateHandle；旋转不重建 VM，进程回收后靠它复位。 */
+    private fun persistLocation() {
+        savedState[KEY_LEFT_DIR] = leftDir.absolutePath
+        savedState[KEY_RIGHT_DIR] = rightDir.absolutePath
+        savedState[KEY_ACTIVE_PANE] = activePane
     }
 
     /**
@@ -214,9 +243,8 @@ class DualPaneViewModel : ViewModel() {
         selectionAnchorPane = null
         selectionAnchorIndex = null
         refreshTrigger++
+        persistLocation()
     }
-
-    private var appliedSavedHomeOnLaunch = false
 
     // ── P3-B5 多选状态 ────────────────────────────────────────────────────────
     // 唯一真相是**绝对路径集合**（不是 Set<File>）：
@@ -252,6 +280,7 @@ class DualPaneViewModel : ViewModel() {
 
     fun selectPane(index: Int) {
         activePane = index.coerceIn(0, 1)
+        savedState[KEY_ACTIVE_PANE] = activePane
     }
 
     /**
