@@ -51,8 +51,25 @@
 
     <uses-permission android:name="com.tencent.weishi.permission.IPC" />
 
+    <!--
+      大屏适配：不声明这两项的话，部分厂商平板（ColorOS / MIUI Pad 等）会把
+      「未适配」的 App 信箱化（letterbox）——在屏幕中间塞一个固定比例窗口，
+      两侧填成背景色，看起来像「App 只有半屏」。
+      resizeableActivity 让系统把它当可自由缩放的应用；largestWidthLimitDp
+      给一个极大值，避免系统按旧默认值推断出宽高比上限。
+    -->
+    <supports-screens
+        android:resizeable="true"
+        android:smallScreens="true"
+        android:normalScreens="true"
+        android:largeScreens="true"
+        android:xlargeScreens="true"
+        android:anyDensity="true"
+        android:largestWidthLimitDp="10000" />
+
     <application
         android:name=".WeishiApp"
+        android:resizeableActivity="true"
         android:enableOnBackInvokedCallback="true"
         android:usesCleartextTraffic="false"
         android:allowBackup="false"
