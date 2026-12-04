@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
@@ -76,15 +77,72 @@ fun ArchiveBrowserPane(
     // ZIP 内直编（MT §4 第 4 条）：非空时弹出编辑器；内容已在读阶段备好
     var editorTarget by remember { mutableStateOf<ZipEditTarget?>(null) }
 
+    // 受限目录（/data/adb 等）：原路径 App 进程读不动（SELinux adb_data_file），
+    // 列表改读 su 拷进 cacheDir/archive-read/ 的副本；写操作仍回原路径
+    // （ArchiveUtils.removeArchiveEntries / renameZipEntry / writeZipEntryText）。
+    var readSource by remember(zipFile) { mutableStateOf<File?>(null) }
+    var readGeneration by remember(zipFile) { mutableIntStateOf(0) }
+    var copyMode by remember(zipFile) { mutableStateOf(false) }
+    var readError by remember(zipFile) { mutableStateOf<String?>(null) }
+    var staging by remember(zipFile) { mutableStateOf(false) }
+    var stagingLarge by remember(zipFile) { mutableStateOf(false) }
+
     val c = MaterialTheme.appColors
     val titleColor = c.textPrimary
     val subColor = c.textSecondary
     val otherPane = if (paneIndex == 0) 1 else 0
     val otherDir = vm.dirOf(otherPane)
 
-    LaunchedEffect(zipFile, currentPrefix, listReloadKey) {
+    // 第一步：决定「读哪个文件」——能直读就用原文件（原路径不变），读不动才拷副本。
+    // 只在打开归档 / 写操作后重算；换内部目录不重拷。
+    LaunchedEffect(zipFile, listReloadKey) {
         loading = true
-        children = ArchiveUtils.listZipChildren(zipFile, currentPrefix)
+        readError = null
+        when (val probe = ArchiveReadCache.probe(zipFile)) {
+            is ArchiveReadCache.Probe.Direct -> {
+                readSource = probe.file
+                copyMode = false
+            }
+            is ArchiveReadCache.Probe.NeedsCopy -> {
+                staging = true
+                stagingLarge = probe.sizeBytes >= ArchiveReadCache.LARGE_COPY_BYTES
+                when (val outcome = ArchiveReadCache.materialize(zipFile)) {
+                    is ArchiveReadCache.Outcome.Ready -> {
+                        readSource = outcome.file
+                        copyMode = outcome.isCopy
+                    }
+                    is ArchiveReadCache.Outcome.Failed -> {
+                        readSource = null
+                        copyMode = false
+                        readError = context.getString(
+                            R.string.archive_copy_failed, outcome.path, outcome.reason
+                        )
+                    }
+                }
+                staging = false
+                stagingLarge = false
+            }
+            is ArchiveReadCache.Probe.Blocked -> {
+                readSource = null
+                copyMode = false
+                readError = context.getString(
+                    R.string.archive_copy_failed, probe.path, probe.reason
+                )
+            }
+        }
+        // File.equals 只比路径：同路径换了副本实例不会触发列目录 effect，用代数显式催一次
+        readGeneration++
+        if (readSource == null) {
+            children = emptyList()
+            loading = false
+        }
+    }
+
+    // 第二步：列目录（换前缀只重读同一个源，不再碰 su）。
+    LaunchedEffect(readGeneration, currentPrefix) {
+        val source = readSource ?: return@LaunchedEffect
+        loading = true
+        children = ArchiveUtils.listZipChildren(source, currentPrefix)
         loading = false
     }
 
@@ -232,10 +290,11 @@ fun ArchiveBrowserPane(
         addAll(children)
     }
 
-    val hintText = notice ?: if (selection.isNotEmpty()) {
-        stringResource(R.string.archive_selection_count, selection.size)
-    } else {
-        stringResource(R.string.archive_long_press_hint)
+    val hintText = when {
+        staging && stagingLarge -> stringResource(R.string.archive_copy_extracting)
+        notice != null -> notice!!
+        selection.isNotEmpty() -> stringResource(R.string.archive_selection_count, selection.size)
+        else -> stringResource(R.string.archive_long_press_hint)
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -257,13 +316,32 @@ fun ArchiveBrowserPane(
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = titleText,
-                    color = c.accent,
-                    fontSize = 14.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = titleText,
+                        color = c.accent,
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    // 副本模式轻量标记：让人知道读的是缓存副本，写仍回原包
+                    if (copyMode) {
+                        Box(
+                            modifier = Modifier
+                                .padding(start = 6.dp)
+                                .background(c.selectedContainer, RoundedCornerShape(3.dp))
+                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.archive_copy_badge),
+                                color = subColor,
+                                fontSize = 9.sp,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
                 if (currentPrefix.isNotEmpty()) {
                     Text(
                         text = zipFile.name,
@@ -310,6 +388,21 @@ fun ArchiveBrowserPane(
                         contentAlignment = Alignment.Center
                     ) {
                         CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                    }
+                }
+                readError != null -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = readError!!,
+                            color = c.error,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp
+                        )
                     }
                 }
                 children.isEmpty() && currentPrefix.isEmpty() -> {

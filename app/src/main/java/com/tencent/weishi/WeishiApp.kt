@@ -33,6 +33,11 @@ class WeishiApp : Application() {
                 com.tencent.weishi.file.NativeFileScanner.isAvailable()
             } catch (_: Exception) {
             }
+            // 受限目录归档的读取副本：启动清一次，别让上一轮的副本一直占缓存
+            try {
+                com.tencent.weishi.file.ArchiveReadCache.clearAll()
+            } catch (_: Exception) {
+            }
         }
     }
 

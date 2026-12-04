@@ -290,6 +290,9 @@
     <string name="archive_clear_selection">取消选择</string>
     <string name="archive_move_from_zip_ok">已移动到另一栏并从压缩包删除</string>
     <string name="archive_empty">压缩包为空</string>
+    <string name="archive_copy_badge">副本</string>
+    <string name="archive_copy_extracting">正在从受限目录提取副本…</string>
+    <string name="archive_copy_failed">%1$s\nSELinux 受限目录无法直读，副本提取失败：%2$s</string>
     <string name="archive_extract_to">解压到: %1$s</string>
     <string name="archive_extract_entry_title">解压选中项</string>
     <string name="archive_extract_entry_hint">将解压「%1$s」及其内容到当前目录</string>

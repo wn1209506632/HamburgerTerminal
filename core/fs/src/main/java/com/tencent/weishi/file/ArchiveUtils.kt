@@ -136,6 +136,11 @@ object ArchiveUtils {
 
     /**
      * 列出归档内指定前缀下的直接子项（通用版，支持所有格式）。
+     *
+     * 读路径分流：
+     * - 原文件能直读 → 纯 Java（和以前一样，`/sdcard/Download` 走这条）；
+     * - 受限目录（`/data/adb`、第三方 `Android/data` 等）读不动 → su 拷副本到
+     *   `cacheDir/archive-read/` 再解析，中文/特殊字符文件名不会像 `7z l` 文本那样乱。
      */
     suspend fun listArchiveChildren(
         archive: File, prefix: String = ""
@@ -143,18 +148,25 @@ object ArchiveUtils {
         val format = detectFormat(archive)
         if (!format.isKnown()) return@withContext emptyList()
 
-        // 源在隔离目录：app 普通 uid 打不开 ZipFile/SevenZFile，必须 root 7z l 列出
-        if (isViewIsolatedPath(archive.absolutePath)) {
-            if (RootShell.isAvailable()) {
-                return@withContext rootOp.listChildren(archive, prefix, format)
+        val source = when (val probe = ArchiveReadCache.probe(archive)) {
+            is ArchiveReadCache.Probe.Direct -> probe.file
+            is ArchiveReadCache.Probe.NeedsCopy -> when (val outcome = ArchiveReadCache.materialize(archive)) {
+                is ArchiveReadCache.Outcome.Ready -> outcome.file
+                is ArchiveReadCache.Outcome.Failed -> {
+                    AppLog.w(TAG, "listArchiveChildren: copy failed: ${outcome.reason}")
+                    return@withContext emptyList()
+                }
             }
-            return@withContext emptyList()
+            is ArchiveReadCache.Probe.Blocked -> {
+                AppLog.w(TAG, "listArchiveChildren: unreadable: ${probe.reason}")
+                return@withContext emptyList()
+            }
         }
 
         if (format.isJavaReadable()) {
-            javaOp.listChildren(archive, prefix, format)
+            javaOp.listChildren(source, prefix, format)
         } else if (RootShell.isAvailable()) {
-            rootOp.listChildren(archive, prefix, format)
+            rootOp.listChildren(source, prefix, format)
         } else {
             emptyList()
         }
@@ -206,14 +218,17 @@ object ArchiveUtils {
             return@withContext extractFromIsolatedSource(archive, targetDir, format, onProgress, false)
         }
 
+        // 源在 /data/adb 等 SELinux 受限目录：先用 su 拷的可读副本（只读出，不写归档）
+        val readArchive = readableSourceOf(archive)
+
         if (needRootForWrite(targetDir.absolutePath)) {
             // 受限目标目录：走 root-chmod 主路径
-            return@withContext stagedExtractRootChmod(archive, targetDir, format, onProgress, false)
+            return@withContext stagedExtractRootChmod(readArchive, targetDir, format, onProgress, false)
         }
 
         // 普通目录：直接 Java
         if (format.isJavaReadable()) {
-            val result = javaOp.extractAll(archive, targetDir, format, onProgress)
+            val result = javaOp.extractAll(readArchive, targetDir, format, onProgress)
             if (result.isSuccess) return@withContext true
             AppLog.w(TAG, "Java extractAll failed: ${result.exceptionOrNull()?.message}")
         }
@@ -249,14 +264,17 @@ object ArchiveUtils {
             )
         }
 
+        // 源在 /data/adb 等 SELinux 受限目录：先用 su 拷的可读副本
+        val readArchive = readableSourceOf(archive)
+
         if (needRootForWrite(targetDir.absolutePath)) {
             return@withContext stagedExtractRootChmod(
-                archive, targetDir, format, onProgress, true, selectionPaths
+                readArchive, targetDir, format, onProgress, true, selectionPaths
             )
         }
 
         if (format.isJavaReadable()) {
-            val result = javaOp.extractEntries(archive, targetDir, selectionPaths, format, onProgress)
+            val result = javaOp.extractEntries(readArchive, targetDir, selectionPaths, format, onProgress)
             if (result.isSuccess) return@withContext true
             AppLog.w(TAG, "Java extractEntries failed: ${result.exceptionOrNull()?.message}")
         }
@@ -992,7 +1010,10 @@ object ArchiveUtils {
 
             // 普通目录：直接 Java
             val result = javaOp.createArchive(targetArchive, staged.sources, format, onProgress, level)
-            if (result.isSuccess) return@withContext true
+            if (result.isSuccess) {
+                ArchiveReadCache.invalidate(targetArchive)
+                return@withContext true
+            }
             AppLog.w(TAG, "Java compress failed: ${result.exceptionOrNull()?.message}")
             false
         } finally {
@@ -1027,19 +1048,24 @@ object ArchiveUtils {
             }
             if (fast is ChmodWindow.Done) {
                 val result = fast.value
-                if (result.isSuccess) return@withContext result.getOrNull()
+                if (result.isSuccess) {
+                    ArchiveReadCache.invalidate(archive)
+                    return@withContext result.getOrNull()
+                }
                 AppLog.w(TAG, "addFilesToZip failed: ${result.exceptionOrNull()?.message}")
                 if (!isSelinuxBlockedError(result.exceptionOrNull())) return@withContext null
             }
 
             val stage = newStageFile(archive.name)
-            try {
+            val stagedResult = try {
                 updateArchiveViaStage(archive, stage) { staged ->
                     javaOp.addEntriesToZip(staged, stagedSources.sources, level, updateMode, onProgress)
                 }
             } finally {
                 suRm(stage.absolutePath)
             }
+            if (stagedResult != null) ArchiveReadCache.invalidate(archive)
+            stagedResult
         } finally {
             stagedSources.cleanup()
         }
@@ -1060,18 +1086,21 @@ object ArchiveUtils {
                     AppLog.w(TAG, "renameZipEntry failed: ${fast.value.exceptionOrNull()?.message}")
                     if (!isSelinuxBlockedError(fast.value.exceptionOrNull())) return@withContext false
                 } else {
+                    ArchiveReadCache.invalidate(archive)
                     return@withContext true
                 }
             }
 
             val stage = newStageFile(archive.name)
-            try {
+            val stagedOk = try {
                 updateArchiveViaStage(archive, stage) { staged ->
                     javaOp.renameZipEntry(staged, fromPath, toPath)
                 } != null
             } finally {
                 suRm(stage.absolutePath)
             }
+            if (stagedOk) ArchiveReadCache.invalidate(archive)
+            stagedOk
         }
 
     /**
@@ -1079,13 +1108,44 @@ object ArchiveUtils {
      *
      * 只有 ZIP 走这条纯 Java 通路；RAR / 7z / TAR 家族一律 [ZipTextRead.Failed]，
      * UI 侧在调用前就按格式拦掉了（见 ArchiveBrowserPane）。
+     *
+     * 归档在受限目录时先拿副本再读（同列表路径），写入仍由 [writeZipEntryText]
+     * 回原路径——见那里的 updateArchiveViaStage。
      */
     suspend fun readZipEntryText(archive: File, entryPath: String): ZipTextRead =
         withContext(Dispatchers.IO) {
             if (detectFormat(archive) != ArchiveFormat.ZIP) return@withContext ZipTextRead.Failed
-            if (isViewIsolatedPath(archive.absolutePath)) return@withContext ZipTextRead.Failed
-            javaOp.readZipEntryText(archive, entryPath)
+            val source = when (val probe = ArchiveReadCache.probe(archive)) {
+                is ArchiveReadCache.Probe.Direct -> probe.file
+                is ArchiveReadCache.Probe.NeedsCopy ->
+                    when (val outcome = ArchiveReadCache.materialize(archive)) {
+                        is ArchiveReadCache.Outcome.Ready -> outcome.file
+                        is ArchiveReadCache.Outcome.Failed -> return@withContext ZipTextRead.Failed
+                    }
+                is ArchiveReadCache.Probe.Blocked -> return@withContext ZipTextRead.Failed
+            }
+            javaOp.readZipEntryText(source, entryPath)
         }
+
+    /**
+     * 读归档时用的源：受限目录（`/data/adb` 等）su 拷副本后返回副本；
+     * 能直读、或副本提取失败时原样返回（保持旧行为，让上层按原逻辑报错）。
+     *
+     * 只用于「读」——解压、列目录、读条目文本；归档本身的写操作永远回原路径。
+     */
+    private suspend fun readableSourceOf(archive: File): File {
+        return when (val probe = ArchiveReadCache.probe(archive)) {
+            is ArchiveReadCache.Probe.Direct -> probe.file
+            is ArchiveReadCache.Probe.NeedsCopy -> when (val outcome = ArchiveReadCache.materialize(archive)) {
+                is ArchiveReadCache.Outcome.Ready -> outcome.file
+                is ArchiveReadCache.Outcome.Failed -> {
+                    AppLog.w(TAG, "readableSourceOf: copy failed: ${outcome.reason}")
+                    archive
+                }
+            }
+            is ArchiveReadCache.Probe.Blocked -> archive
+        }
+    }
 
     /**
      * 把编辑后的文本写回 ZIP 内单个条目（替换该条目，其余条目原样搬）。
@@ -1103,19 +1163,24 @@ object ArchiveUtils {
                 javaOp.replaceZipEntryText(archive, entryPath, text)
             }
             if (fast is ChmodWindow.Done) {
-                if (fast.value.isSuccess) return@withContext true
+                if (fast.value.isSuccess) {
+                    ArchiveReadCache.invalidate(archive)
+                    return@withContext true
+                }
                 AppLog.w(TAG, "writeZipEntryText failed: ${fast.value.exceptionOrNull()?.message}")
                 if (!isSelinuxBlockedError(fast.value.exceptionOrNull())) return@withContext false
             }
 
             val stage = newStageFile(archive.name)
-            try {
+            val stagedOk = try {
                 updateArchiveViaStage(archive, stage) { staged ->
                     javaOp.replaceZipEntryText(staged, entryPath, text)
                 } != null
             } finally {
                 suRm(stage.absolutePath)
             }
+            if (stagedOk) ArchiveReadCache.invalidate(archive)
+            stagedOk
         }
 
     // ======================== chmod 快路 ========================
@@ -1420,7 +1485,10 @@ object ArchiveUtils {
             javaOp.removeEntries(archive, selectionPaths, format)
         }
         if (fast is ChmodWindow.Done) {
-            if (fast.value.isSuccess) return@withContext true
+            if (fast.value.isSuccess) {
+                ArchiveReadCache.invalidate(archive)
+                return@withContext true
+            }
             AppLog.w(
                 TAG,
                 "Java removeEntries failed for $format: ${fast.value.exceptionOrNull()?.message}, " +
@@ -1446,7 +1514,10 @@ object ArchiveUtils {
             AppLog.e(TAG, "removeEntries cache bridge failed: ${e.message}")
             false
         }
-        if (stagedOk) return@withContext true
+        if (stagedOk) {
+            ArchiveReadCache.invalidate(archive)
+            return@withContext true
+        }
 
         removeEntriesViaRootBinary(archive, selectionPaths, format)
     }
@@ -1457,7 +1528,10 @@ object ArchiveUtils {
     ): Boolean {
         if (!RootShell.isAvailable()) return false
         val rootResult = rootOp.removeEntries(archive, selectionPaths, format)
-        if (rootResult.isSuccess) return true
+        if (rootResult.isSuccess) {
+            ArchiveReadCache.invalidate(archive)
+            return true
+        }
         val rootEx = rootResult.exceptionOrNull()
         if (rootEx is MissingBinaryException || rootEx is RootExecuteException) {
             throw rootEx

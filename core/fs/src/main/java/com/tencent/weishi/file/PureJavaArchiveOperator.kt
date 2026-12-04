@@ -241,7 +241,11 @@ class PureJavaArchiveOperator : ArchiveOperator {
                     } else {
                         out.parentFile?.mkdirs()
                         zf.getInputStream(entry).use { ins ->
-                            copyWithProgress(ins, BufferedOutputStream(FileOutputStream(out)), onProgress, bytesDone, totalSize)
+                            // 输出流必须 use 关闭：BufferedOutputStream 默认 8KB 缓冲，
+                            // 小文件（<8KB）不 close 就是一个 0 字节空文件
+                            BufferedOutputStream(FileOutputStream(out)).use { bos ->
+                                copyWithProgress(ins, bos, onProgress, bytesDone, totalSize)
+                            }
                         }
                         extracted++
                         bytesDone += entry.size.coerceAtLeast(0L)
@@ -286,7 +290,9 @@ class PureJavaArchiveOperator : ArchiveOperator {
                     } else {
                         out.parentFile?.mkdirs()
                         zf.getInputStream(entry).use { ins ->
-                            copyWithProgress(ins, BufferedOutputStream(FileOutputStream(out)), onProgress, bytesDone, totalSize)
+                            BufferedOutputStream(FileOutputStream(out)).use { bos ->
+                                copyWithProgress(ins, bos, onProgress, bytesDone, totalSize)
+                            }
                         }
                         extracted++
                         bytesDone += entry.size.coerceAtLeast(0L)
