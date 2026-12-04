@@ -91,6 +91,22 @@ android {
         buildConfig = true
     }
 
+    // ------------------------------------------------------------------
+    // 16KB 页对齐（Android 15+ / 16KB 页设备）
+    //
+    // 1) useLegacyPackaging = false：.so 以未压缩方式进 APK，安装时直接 mmap，
+    //    同时 AGP 会把 .so 的 zip 起始偏移按 16KB 对齐（build-tools 36 默认 -P 16）。
+    // 2) libtermux.so 有两份来源：AAR 自带的 4KB 版 + app/src/main/cpp 里
+    //    用上游源码重编的 16KB 版。pickFirst 消解重复，实测 externalNativeBuild
+    //    产物优先；构建后必须用 llvm-readelf 校验 LOAD Align >= 0x4000。
+    // ------------------------------------------------------------------
+    packaging {
+        jniLibs {
+            useLegacyPackaging = false
+            pickFirsts += ['**/libtermux.so']
+        }
+    }
+
     // P0 安全网：纯 JVM 单测（app/src/test）默认跑在 mockable android.jar 上。
     // returnDefaultValues = true 让 android.util.Log / Base64 等返回默认值而不是抛
     // "not mocked" —— 这样纯逻辑（ShellEscape 的 base64 分支、AppLog 调用）也能在 JVM 里跑，

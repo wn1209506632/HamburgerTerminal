@@ -331,6 +331,10 @@ fun TerminalScreen(
 
     var reextractBusy by remember { mutableStateOf(false) }
     var reextractMsg by remember { mutableStateOf("") }
+    // 运行时是否真的解压好了：设置页副标题必须反映真实状态，
+    // 不能拿 error_shell_sub（错误文案）当静态说明用。
+    // null = 还没探测完，true = bash+busybox 都在，false = 缺文件。
+    var runtimeReady by remember { mutableStateOf<Boolean?>(null) }
 
     val embeddedBin = remember(context) { File(context.filesDir, "termux/usr/bin").absolutePath }
     val cfg = LocalConfiguration.current
@@ -563,6 +567,15 @@ fun TerminalScreen(
         }
     }
 
+    // 每次打开设置页重新探一次：运行时可能刚解压完，也可能被外部删掉。
+    LaunchedEffect(showSettings) {
+        if (!showSettings) return@LaunchedEffect
+        runtimeReady = withContext(Dispatchers.IO) {
+            EmbeddedTermuxEnv.bashPath(context) != null &&
+                EmbeddedTermuxEnv.busyboxPath(context) != null
+        }
+    }
+
     if (showSettings) {
         AlertDialog(
             onDismissRequest = { showSettings = false },
@@ -609,9 +622,19 @@ fun TerminalScreen(
                         style = MaterialTheme.typography.titleSmall,
                         modifier = Modifier.padding(top = 12.dp)
                     )
-                    // 副行只补充说明，真正的操作入口还是下面这个「重新解压」按钮
+                    // 副行反映运行时**真实**状态：
+                    //   ready   → 中性描述（已就绪：bash + busybox）
+                    //   missing → 才用 error_shell_sub 的错误文案
+                    //   探测中  → 「正在读取…」，避免先谎报一次就绪
+                    // 真正的操作入口还是下面这个「重新解压」按钮
                     Text(
-                        stringResource(R.string.error_shell_sub),
+                        stringResource(
+                            when (runtimeReady) {
+                                true -> R.string.terminal_runtime_ready
+                                false -> R.string.error_shell_sub
+                                null -> R.string.terminal_runtime_checking
+                            }
+                        ),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -642,6 +665,10 @@ fun TerminalScreen(
                                         }
                                     }
                                     reextractMsg = result
+                                    runtimeReady = withContext(Dispatchers.IO) {
+                                        EmbeddedTermuxEnv.bashPath(context) != null &&
+                                            EmbeddedTermuxEnv.busyboxPath(context) != null
+                                    }
                                     reextractBusy = false
                                 }
                             }

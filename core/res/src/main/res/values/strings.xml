@@ -58,6 +58,10 @@
     <string name="terminal_colors">配色预设</string>
     <string name="terminal_note_colors">配色在关闭对话框后立即生效。</string>
     <string name="terminal_runtime_title">内置 shell 运行时</string>
+    <!-- 运行时已解压且可执行时显示的中性描述（不是错误文案） -->
+    <string name="terminal_runtime_ready">已就绪：bash + busybox</string>
+    <!-- 探测运行时状态的极短窗口，避免先谎报一次「已就绪」 -->
+    <string name="terminal_runtime_checking">正在读取运行时状态…</string>
     <string name="terminal_reextract_shell">重新解压内置 shell</string>
     <string name="terminal_reextract_running">正在重新解压…</string>
 
