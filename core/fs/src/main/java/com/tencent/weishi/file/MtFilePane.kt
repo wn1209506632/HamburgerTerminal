@@ -755,7 +755,13 @@ internal fun pasteTo(context: Context, vm: DualPaneViewModel, pane: Int, onDone:
         )
         onDone()
     } else {
-        FeedbackBus.post(context, R.string.error_generic, FeedbackKind.ERROR)
+        // 粘到只读分区（/system 等 erofs）时给出具体原因，不要只回「操作失败」
+        FeedbackBus.post(
+            context,
+            readOnlyWriteMessage(context, dst.absolutePath, null)
+                ?: context.getString(R.string.error_generic),
+            FeedbackKind.ERROR,
+        )
     }
 }
 

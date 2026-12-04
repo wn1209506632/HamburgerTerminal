@@ -62,10 +62,28 @@ class PtySession(private val context: Context) {
         const val DEFAULT_TEXT_SIZE_SP = 14
 
         /**
-         * argv[0] 必须是程序名：JNI 侧是 `execvp(cmd, argv)`，数组原样传给子进程。
+         * 交互 shell 的**参数**（不含 argv[0]，argv[0] 由 [start] 补，见 [argvWithProgramName]）。
          * 先用 sh 交互（不依赖 bash），su 只负责提权 + exec。
          */
         fun defaultShellArgs(): Array<String> = arrayOf("-c", "exec /system/bin/sh -i")
+
+        /**
+         * 补 `argv[0]`：它**必须**是程序自身的路径，不能省。
+         *
+         * Termux 的 JNI 是 `execvp(cmd, argv)`，`args` 数组原样当作子进程 argv
+         * （terminal-emulator 0.118.0 `termux.c: create_subprocess()`，javap 也确认
+         * `TerminalSession` 直接把 `mArgs` 丢给 `JNI.createSubprocess`，不插 argv[0]）。
+         *
+         * 为什么非补不可：KernelSU 的 `/system/bin/su` 是 **ksud multicall 二进制**
+         * （与 `/data/adb/ksud` 同一个 inode），只按 argv[0] 分派。argv[0] == `-c` 时它
+         * 掉进 clap 顶层 CLI，直接吐
+         * `error: unrecognized subcommand 'exec /system/bin/sh -i' / Usage: -c <COMMAND>` 后 exit 2。
+         * 模拟器的 su 是 toybox，不看 argv[0]，所以这条在模拟器上永远暴露不出来。
+         *
+         * 已经带 argv[0] 的数组原样返回，重复调用不会叠前缀。
+         */
+        fun argvWithProgramName(shellPath: String, args: Array<String>): Array<String> =
+            if (args.isNotEmpty() && args[0] == shellPath) args.copyOf() else arrayOf(shellPath) + args
 
         /** 与 spike 完全一致的 env；PATH 把 KernelSU/Magisk 的 bin 放最前，root 下才能用 su 自带工具。 */
         fun defaultEnv(): Array<String> = arrayOf(
@@ -79,6 +97,9 @@ class PtySession(private val context: Context) {
 
         /**
          * 候选链，按优先级排列；[PtyTerminalView] 在「一个字符都没输出就退出」时自动试下一条。
+         *
+         * [ShellSpec.args] **不含 argv[0]**（语义同 [defaultShellArgs]，从 `-c` / `root` / `-i`
+         * 开始）；[start] 会用 [argvWithProgramName] 把 `shellPath` 补成 argv[0]。
          *
          * 注意 [File.canExecute] 是**按本应用 uid** 判断的：模拟器上
          * `/system/xbin/su` 是 `-rwsr-x--- root shell`，app 根本执行不了，这里就会被跳过，
@@ -177,6 +198,10 @@ class PtySession(private val context: Context) {
     ) {
         attachedView = view
 
+        // argv[0] 必须是 shellPath 自己：JNI 是 execvp(cmd, argv)，args 原样进子进程。
+        // 少了它，KernelSU 的 ksud multicall 会把 "-c" 当程序名，掉进 clap 顶层 CLI 后 exit 2。
+        val argv = argvWithProgramName(shellPath, args)
+
         val current = session
         val target = if (current != null && current.isRunning) {
             current
@@ -186,13 +211,13 @@ class PtySession(private val context: Context) {
             TerminalSession(
                 shellPath,
                 cwd,
-                args.copyOf(),
+                argv,
                 envWithTmp(),
                 DEFAULT_TRANSCRIPT_ROWS,
                 client,
             ).also {
                 session = it
-                Log.i(TAG, "session created shell=$shellPath args=${args.contentToString()}")
+                Log.i(TAG, "session created shell=$shellPath args=${argv.contentToString()}")
             }
         }
         view.attachSession(target)

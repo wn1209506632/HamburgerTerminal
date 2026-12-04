@@ -19,6 +19,11 @@
     <string name="error_generic">操作失败</string>
     <string name="exists">已存在同名项</string>
 
+    <!-- 只读分区（erofs / 只读挂载）写入失败：%1$s = 文件系统类型，%2$s = 目标路径。
+         EROFS / "Read-only file system" 必须翻成这条，不能退化成 error_generic。 -->
+    <string name="error_readonly_fs">该分区只读（%1$s），无法写入：%2$s</string>
+    <string name="error_readonly_fs_unknown">该分区只读，无法写入：%1$s</string>
+
     <string name="prop_path">路径：%1$s</string>
     <string name="prop_type">类型：%1$s</string>
     <string name="prop_size">大小：%1$s</string>

@@ -614,11 +614,17 @@ internal fun MtDialogs(
             },
             confirmButton = {
                 Button(onClick = {
-                    if (RootAwareFileOps.rename(target, nameValue.text.trim())) {
+                    val newName = nameValue.text.trim()
+                    if (RootAwareFileOps.rename(target, newName)) {
                         feedback.success(R.string.done)
                         refresh()
                     } else {
-                        feedback.error(R.string.error_generic)
+                        // 重命名也是写入：目标落在 erofs 上时要说「只读」，不能只回「操作失败」
+                        val dest = File(target.parentFile, newName).absolutePath
+                        feedback.error(
+                            readOnlyWriteMessage(context, dest, null)
+                                ?: context.getString(R.string.error_generic)
+                        )
                     }
                     setRename(null)
                 }) { Text(stringResource(R.string.ok)) }
@@ -935,11 +941,18 @@ internal fun nameSuggest(dir: File): String {
 
 internal fun createFolder(context: Context, parent: File, name: String, onDone: () -> Unit = {}) {
     if (name.isBlank()) return
+    val target = File(parent, name)
     if (RootAwareFileOps.mkdir(parent, name)) {
         FeedbackBus.post(context, R.string.done, FeedbackKind.SUCCESS)
         onDone()
     } else {
-        FeedbackBus.post(context, R.string.error_generic, FeedbackKind.ERROR)
+        // mkdir 只回 Boolean、拿不到 errno：靠目标路径的文件系统类型兜（erofs → 只读）
+        FeedbackBus.post(
+            context,
+            readOnlyWriteMessage(context, target.absolutePath, null)
+                ?: context.getString(R.string.error_generic),
+            FeedbackKind.ERROR,
+        )
     }
 }
 
@@ -950,15 +963,32 @@ internal fun createEmptyFile(context: Context, parent: File, name: String, onDon
         FeedbackBus.post(context, R.string.exists, FeedbackKind.ERROR)
         return
     }
-    val ok = try {
-        if (f.createNewFile()) true else RootShell.execSu("touch ${RootShell.shellSingleQuote(f.absolutePath)}").exitCode == 0
-    } catch (_: Exception) {
-        RootShell.execSu("touch ${RootShell.shellSingleQuote(f.absolutePath)}").exitCode == 0
+    // 留住失败原因（Java 异常 message / su 的 stderr）：EROFS 要翻成「该分区只读（erofs）」，
+    // 不能只回兜底的「操作失败」—— 用户拿不到「这分区根本写不了」这个可行动信息。
+    var reason: String? = null
+    val createdDirectly = try {
+        f.createNewFile()
+    } catch (e: Exception) {
+        reason = e.message
+        false
+    }
+    val ok = createdDirectly || run {
+        val r = RootShell.execSu("touch ${RootShell.shellSingleQuote(f.absolutePath)}")
+        if (r.exitCode != 0) {
+            val raw = r.stderr.ifBlank { r.stdout }
+            if (raw.isNotBlank()) reason = raw
+        }
+        r.exitCode == 0
     }
     if (ok) {
         FeedbackBus.post(context, R.string.done, FeedbackKind.SUCCESS)
         onDone()
     } else {
-        FeedbackBus.post(context, R.string.error_generic, FeedbackKind.ERROR)
+        FeedbackBus.post(
+            context,
+            readOnlyWriteMessage(context, f.absolutePath, reason)
+                ?: context.getString(R.string.error_generic),
+            FeedbackKind.ERROR,
+        )
     }
 }
